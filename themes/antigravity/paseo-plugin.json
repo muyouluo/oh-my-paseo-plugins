@@ -1,0 +1,8 @@
+{
+  "id": "antigravity",
+  "name": "Antigravity",
+  "requirements": {
+    "paseo": ">=0.21.1",
+    "app": ">=0.21.1"
+  }
+}

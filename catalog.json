@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "plugins": [
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "path": "themes/antigravity",
+      "summary": "Light and dark themes with a frosted composer and gentle snowfall. Select one in Settings → Appearance.",
+      "summaryZh": "浅色和深色两套主题，带冰晶边框和局部落雪。安装并允许在本机运行后，在「设置 → 外观」选择主题。",
+      "preview": "preview.gif"
+    }
+  ]
+}
