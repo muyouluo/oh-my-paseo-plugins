@@ -1,5 +1,5 @@
 export default function register(client) {
-  client.addTheme({
+  const light = client.addTheme({
     "id": "light",
     "name": "Antigravity Light",
     "appearance": "light",
@@ -29,7 +29,7 @@ export default function register(client) {
       "layers": 5
     }
   });
-  client.addTheme({
+  const dark = client.addTheme({
     "id": "dark",
     "name": "Antigravity Dark",
     "appearance": "dark",
@@ -59,4 +59,5 @@ export default function register(client) {
       "layers": 5
     }
   });
+  return () => { dark(); light(); };
 }

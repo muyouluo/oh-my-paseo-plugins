@@ -20,11 +20,14 @@ for (const entry of plugins) {
 }
 const { default: register } = await import("./themes/antigravity/index.client.ts");
 const themes = [];
-register({ addTheme: theme => themes.push(theme) });
+const cleanup = register({ addTheme(theme) { themes.push(theme); return () => themes.splice(themes.indexOf(theme), 1); } });
+assert.equal(typeof cleanup,"function");
 assert.deepEqual(themes.map(t => t.appearance).sort(), ["dark", "light"]);
 for (const {composer,colors} of themes) {
   assert.equal(composer.effect, "frost");
   for (const key of ["snow", "ice", "surface", "edge", "rim", "crease"]) assert.match(composer[key], /^#[0-9a-f]{6}$/i);
   for (const color of Object.values(colors)) assert.match(color, /^#[0-9a-f]{6}$/i);
 }
+cleanup();
+assert.equal(themes.length, 0);
 console.log("Catalog and Antigravity themes passed");
