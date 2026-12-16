@@ -1,0 +1,6 @@
+{
+  "id": "levelteam",
+  "name": "LevelTeam 团队经验",
+  "description": "在已绑定的工作区查询团队经验、同步审核结果，并在任务验证完成后提炼候选。",
+  "requirements": { "paseo": ">=0.21.1" }
+}

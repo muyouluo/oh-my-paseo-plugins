@@ -8,6 +8,14 @@
       "summary": "Light and dark themes with a frosted composer and gentle snowfall. Select one in Settings → Appearance.",
       "summaryZh": "浅色和深色两套主题，带冰晶边框和局部落雪。安装并允许在本机运行后，在「设置 → 外观」选择主题。",
       "preview": "preview.gif"
+    },
+    {
+      "id": "levelteam",
+      "name": "LevelTeam 团队经验",
+      "path": "tools/levelteam",
+      "summary": "For invited Windows users with the LevelTeam 0.2.1 companion and a linked workspace. Use /levelteam to search approved notes locally, sync updates and check review status. Chinese interface.",
+      "summaryZh": "仅供已获邀请并安装 LevelTeam 0.2.1 成员工具的 Windows 用户使用。在绑定的工作区输入 /levelteam，可本地搜索已审核经验、同步更新和查看送审状态。",
+      "preview": "preview.png"
     }
   ]
 }
