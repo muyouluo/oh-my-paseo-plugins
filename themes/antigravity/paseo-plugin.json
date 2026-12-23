@@ -1,6 +1,11 @@
 {
   "id": "antigravity",
   "name": "Antigravity",
+  "description": "Light and dark themes for Paseo with blue accents and neutral surfaces. Choose either in Settings → Appearance.",
+  "media": [
+    "light.png",
+    "dark.png"
+  ],
   "requirements": {
     "paseo": ">=0.21.1",
     "app": ">=0.21.1"

@@ -18,16 +18,34 @@ for (const entry of plugins) {
     fs.accessSync(new URL(entry.path + "/" + entry.preview, import.meta.url));
   }
 }
+
+const folder = new URL("./themes/antigravity/", import.meta.url);
+const manifest = read(new URL("paseo-plugin.json", folder));
+assert.equal(manifest.id, "antigravity");
+assert.equal(manifest.media.length, 2);
+for (const image of manifest.media) fs.accessSync(new URL(image, folder));
+
 const { default: register } = await import("./themes/antigravity/index.client.ts");
-const themes = [];
-const cleanup = register({ addTheme(theme) { themes.push(theme); return () => themes.splice(themes.indexOf(theme), 1); } });
-assert.equal(typeof cleanup,"function");
-assert.deepEqual(themes.map(t => t.appearance).sort(), ["dark", "light"]);
-for (const {composer,colors} of themes) {
-  assert.equal(composer.effect, "frost");
-  for (const key of ["snow", "ice", "surface", "edge", "rim", "crease"]) assert.match(composer[key], /^#[0-9a-f]{6}$/i);
-  for (const color of Object.values(colors)) assert.match(color, /^#[0-9a-f]{6}$/i);
+const themes = new Map();
+const cleanup = register({
+  addTheme(theme) {
+    assert(!themes.has(theme.id));
+    themes.set(theme.id, theme);
+    return () => assert(themes.delete(theme.id));
+  },
+});
+
+for (const id of ["light", "dark"]) {
+  const theme = themes.get(id);
+  assert.equal(theme.appearance, id);
+  // Paseo ignores unknown theme fields and logs a warning for each registration.
+  assert.deepEqual(Object.keys(theme).sort(), ["appearance", "colors", "id", "name"]);
+  for (const key of ["background", "foreground", "raised", "control", "border", "mutedForeground", "ring"]) {
+    assert.ok(theme.colors[key], `Missing ${id} theme color: ${key}`);
+  }
+  for (const color of Object.values(theme.colors)) assert.match(color, /^#[0-9a-f]{6}$/i);
 }
+assert.equal(themes.size, 2);
 cleanup();
-assert.equal(themes.length, 0);
+assert.equal(themes.size, 0);
 console.log("Catalog and Antigravity themes passed");
