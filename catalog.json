@@ -10,6 +10,14 @@
       "preview": "light.png"
     },
     {
+      "id": "t3code",
+      "name": "T3 Code",
+      "path": "themes/t3code",
+      "summary": "Switch between project conversations, review edits by turn and quote code into the original draft. Choose T3 Code in Settings → Sidebar. Includes light and dark themes.",
+      "summaryZh": "在「设置 → 侧栏」选择 T3 Code，按项目和状态找会话，在原对话旁逐轮审阅改动，点代码行引用到草稿。另附浅色和深色主题。",
+      "preview": "dark.png"
+    },
+    {
       "id": "levelteam",
       "name": "LevelTeam 团队经验",
       "path": "tools/levelteam",
