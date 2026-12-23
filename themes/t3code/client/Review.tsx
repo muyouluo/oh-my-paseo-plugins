@@ -1,7 +1,8 @@
 import { useReadMarks } from "./Preferences";
-import { useState } from "react";
-import { Pressable, Text, View } from "react-native";
-import { useHistory } from "./timeline";
+import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { Pressable, Text, View, useWindowDimensions } from "react-native";
+import { useHistory, type ReviewHistory } from "./timeline";
+import { accentInk } from "./palettes";
 import {
   useWorkspaceLayout,
   type PluginAgentPanelProps,
@@ -9,33 +10,30 @@ import {
   type PluginWorkspaceLayout,
 } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { type Turn } from "./history";
+import { groupFiles, reviewIndex, selectedEdit, type Turn } from "./history";
+import { Older, TurnBody, TurnList } from "./ReviewTurns";
 import { reviewTarget } from "./session";
-import {
-  Change,
-  DraftActions,
-  Lines,
-  Stats,
-  basename,
-  row,
-  flex,
-  useSelection,
-  type DraftTarget,
-} from "./Changes";
-
-const labels: Record<string, string> = {
-  read: "读取",
-  edit: "编辑",
-  write: "写入",
-  search: "搜索",
-  shell: "命令",
-};
+import { DraftActions, Lines, Stats, row, flex, useSelection, type DraftTarget } from "./Changes";
 
 export function openReview(layout: PluginWorkspaceLayout, agentId: string, turnId?: string) {
   layout.open(
     { panelId: "review", params: turnId ? { agentId, turnId } : { agentId } },
     { placement: { type: "explorer" } },
   );
+}
+
+// Tab params are the original open request. The Explorer can subsequently
+// follow another conversation without changing that request.
+const bindings = new Map<string, string>();
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+function displayKey(host: string, workspace: string, tab: string) {
+  return JSON.stringify([host, workspace, tab]);
 }
 
 export function Review(props: PluginAgentPanelProps<{ turnId?: string }>) {
@@ -51,6 +49,15 @@ export function Review(props: PluginAgentPanelProps<{ turnId?: string }>) {
   );
   const current = reviewTarget(binding, agentId, props.revision, focused);
   if (current !== binding) setBinding(current);
+  const key = displayKey(props.host.id, props.workspaceId, props.tab.id);
+  useLayoutEffect(() => {
+    bindings.set(key, current.agentId);
+    listeners.forEach((notify) => notify());
+    return () => {
+      bindings.delete(key);
+      listeners.forEach((notify) => notify());
+    };
+  }, [key, current.agentId]);
   return (
     <Panel
       key={current.agentId}
@@ -62,23 +69,22 @@ export function Review(props: PluginAgentPanelProps<{ turnId?: string }>) {
 }
 
 export function ReviewLink({ theme, agentId, host, layout }: PluginChatFooterItemProps) {
-  const { agent, query, busy, online } = useHistory(agentId, host.id);
-  const turns = query.data;
-  if (agent && online && !busy && query.isError)
+  const history = useHistory(agentId, host.id);
+  const { agent, turns, retry } = history;
+  if (!turns?.length && retry)
     return (
-      <Pressable
-        accessibilityRole="button"
-        style={[row, { padding: 12 }]}
-        onPress={() => void query.refetch()}
-      >
+      <Pressable accessibilityRole="button" style={[row, { padding: 12 }]} onPress={retry}>
         <Icon name="RefreshCw" size={15} color={theme.colors.accent} />
-        <Text style={{ color: theme.colors.accent }}>无法读取审阅记录，点此重试</Text>
+        <Text style={{ color: accentInk(theme.colors), fontSize: theme.fontSize?.sm ?? 12 }}>
+          无法读取审阅记录，点此重试
+        </Text>
       </Pressable>
     );
-  if (!agent || !online || busy || !turns?.at(-1)?.changes.length) return null;
+  if (!agent || !turns?.length) return null;
   return (
     <Desk
-      key={agentId}
+      key={JSON.stringify([host.id, agentId])}
+      history={history}
       workspaceId={agent.workspaceId}
       turns={turns}
       title={agent.title || "会话"}
@@ -95,40 +101,33 @@ function Panel({
   revision,
   initial,
 }: PluginAgentPanelProps & { id: string; initial?: string }) {
-  const { agent, query, busy, online } = useHistory(id, host.id);
+  const history = useHistory(id, host.id);
+  const { agent, turns, status, retry } = history;
   const workspace = useWorkspaceLayout(workspaceId);
   const c = theme.colors;
   const size = theme.fontSize?.base ?? 14;
-  if (!online || !agent || busy || query.isError || !query.data?.length) {
-    const message = !online
-      ? "主机离线，连接后可继续审阅。"
-      : !agent
-        ? "会话暂不可用。"
-        : busy
-          ? "本轮正在执行，结束后可审阅。"
-          : query.isError
-            ? "暂时无法读取记录。"
-            : query.isPending
-              ? "正在读取记录…"
-              : "这个会话还没有记录。";
+  if (!turns?.length) {
+    const message = status ?? (history.older ? "这页没有可审阅的内容。" : "这个会话还没有记录。");
     return (
       <View style={{ padding: 18, gap: 14 }}>
         <Text style={{ fontSize: size, color: c.foregroundMuted }}>{message}</Text>
-        {query.isError ? (
-          <Pressable accessibilityRole="button" onPress={() => void query.refetch()}>
-            <Text style={{ fontSize: size, color: c.accent }}>重试</Text>
+        {retry ? (
+          <Pressable accessibilityRole="button" onPress={retry}>
+            <Text style={{ fontSize: size, color: accentInk(c) }}>重试</Text>
           </Pressable>
         ) : null}
+        {!status ? <Older older={history.older} theme={theme} /> : null}
       </View>
     );
   }
   return (
     <Desk
-      key={revision}
+      key={JSON.stringify([host.id, id, revision])}
       initial={initial}
+      history={history}
       workspaceId={workspaceId}
-      turns={query.data}
-      title={agent.title || "会话"}
+      turns={turns}
+      title={agent?.title || "会话"}
       target={{
         theme,
         agentId: id,
@@ -140,56 +139,136 @@ function Panel({
   );
 }
 type Mode = "summary" | "full" | "closed";
-function Desk({
-  turns,
-  title,
-  target,
-  workspaceId,
-  initial,
-}: {
+interface DeskProps {
+  history: ReviewHistory;
   turns: Turn[];
   title: string;
   target: DraftTarget;
   workspaceId: string;
   initial?: string;
+}
+
+function Desk(props: DeskProps) {
+  const { turns, target, history, initial } = props;
+  const [wanted, pick] = useState<string | undefined>(initial);
+  const index = reviewIndex(turns, wanted, !!target.inline);
+  const { theme } = target;
+  const c = theme.colors;
+  const sm = theme.fontSize?.sm ?? 12;
+  const { status, retry, older } = history;
+  if (index < 0)
+    return (
+      <View style={{ padding: 12, gap: 6 }}>
+        <Text style={{ color: c.foregroundMuted, fontSize: sm }}>
+          {status ?? (older ? "已载入的记录中没有这一轮。" : "这一轮已失效，记录可能已回退。")}
+        </Text>
+        <View style={[row, { flexWrap: "wrap" }]}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => pick(turns[turns.length - 1].id)}
+            style={[row, { minHeight: 44 }]}
+          >
+            <Text style={{ color: accentInk(c), fontSize: sm }}>回到本轮</Text>
+          </Pressable>
+          {retry ? (
+            <Pressable accessibilityRole="button" onPress={retry} style={[row, { minHeight: 44 }]}>
+              <Text style={{ color: accentInk(c), fontSize: sm }}>重试</Text>
+            </Pressable>
+          ) : null}
+          {!status ? <Older older={older} theme={theme} /> : null}
+        </View>
+      </View>
+    );
+  return (
+    <ReviewContent
+      {...props}
+      index={index}
+      pick={pick}
+      explicit={!!wanted}
+      target={{ ...target, readOnly: !!status, previousTurns: turns.length - index - 1 }}
+    />
+  );
+}
+
+function ReviewContent({
+  turns,
+  title,
+  target: input,
+  workspaceId,
+  history,
+  index,
+  pick,
+  explicit,
+}: DeskProps & {
+  index: number;
+  explicit: boolean;
+  pick: (id: string | undefined) => void;
 }) {
   const workspace = useWorkspaceLayout(workspaceId);
-  const [wanted, pick] = useState<string | undefined>(initial);
-  const selected = turns.findIndex((t) => t.id === wanted);
-  const index = selected < 0 ? turns.length - 1 : selected;
   const turn = turns[index];
-  const { theme, inline, agentId } = target;
+  const { theme, inline, agentId, compact } = input;
+  const explorerTab = useWorkspaceLayout(workspaceId, (state) =>
+    inline && !compact ? state.panes.find((pane) => pane.kind === "explorer")?.activeTabId : null,
+  );
+  const alreadyVisible = useSyncExternalStore(
+    subscribe,
+    () =>
+      !!explorerTab && bindings.get(displayKey(input.hostId, workspaceId, explorerTab)) === agentId,
+  );
   const c = theme.colors;
   const sm = theme.fontSize?.sm ?? 12;
   const size = theme.fontSize?.base ?? 14;
-  const [mode, show] = useState<Mode>(inline ? "closed" : "full");
+  const [mode, show] = useState<Mode>(inline && !explicit ? "closed" : "full");
   const [menu, setMenu] = useState(false);
-  const [width, resize] = useState(inline ? 740 : 370);
-  const compact = target.compact;
+  const viewport = useWindowDimensions();
+  const [width, resize] = useState(Math.min(viewport.width, inline ? 740 : 370));
+  // Use the surface width, including when a desktop panel is pulled narrow.
+  const tight = width < 150 + 13 * sm * (viewport.fontScale || 1);
+  const short = viewport.height < 480;
+  const target = { ...input, tight, short };
   const small = compact || width < 532;
   const height = compact ? 44 : 38;
   const full = mode === "full";
 
   const atEnd = index === turns.length - 1;
   const summary = inline && !full;
-  const count = turn.changes.length;
+  const groups = useMemo(() => groupFiles(turn.changes), [turn.changes]);
+  const count = groups.length;
   const failure = turn.steps.filter((s) => s.status === "failed").length;
   const selection = useSelection(target, turn);
-  const chosen = turn.changes.filter((file) =>
-    [...selection.picked].some((key) => key === file.id || key.startsWith(file.id + ":")),
-  );
-  const file = chosen[0] ?? turn.changes[0];
-  const grouped = chosen.length > 1 || chosen.some((f) => selection.picked.has(f.id));
+  const chosen = groups.filter((g) => g.edits.some((edit) => selectedEdit(edit, selection.picked)));
+  const primary = chosen[0] ?? groups[0];
+  const file =
+    primary?.edits.find((edit) => selectedEdit(edit, selection.picked)) ?? primary?.edits.at(-1);
+  const grouped =
+    chosen.length > 1 ||
+    chosen.some(
+      (g) =>
+        selection.picked.has(g.id) ||
+        g.edits.filter((edit) => selectedEdit(edit, selection.picked)).length > 1,
+    );
   const read = useReadMarks(target.hostId, agentId, turn.id);
+  const position =
+    history.older || (tight && summary && !atEnd)
+      ? atEnd
+        ? "本轮"
+        : turns.length - index - 1 + " 轮前"
+      : index + 1 + " / " + turns.length;
+  const readCount = groups.filter((group) => read.picked.has(group.mark)).length;
   function jump(i: number) {
-    pick(i === turns.length - 1 ? undefined : turns[i].id);
+    pick(turns[i].id);
     setMenu(false);
-    if (mode === "closed") show("summary");
+    if (mode === "closed" || (mode === "summary" && !turns[i].changes.length))
+      show(turns[i].changes.length ? "summary" : "full");
   }
-  function pin() {
-    openReview(workspace, agentId, atEnd ? undefined : turn.id);
+  function collapse() {
+    if (atEnd) pick(undefined);
     show("closed");
     setMenu(false);
+  }
+  function pin() {
+    openReview(workspace, agentId, turn.id);
+    collapse();
   }
   const actionStyle = {
     minHeight: height,
@@ -197,41 +276,54 @@ function Desk({
     alignItems: "center",
     minWidth: compact ? 44 : 29,
   } as const;
-  const openLabel = full ? "收起" : file ? "完整审阅" : turn.steps.length ? "查看操作" : "历史审阅";
+  const openLabel = full ? "收起" : "完整审阅";
   function open() {
-    if (!full && !file && !turn.steps.length) {
-      setMenu(true);
-      return;
-    }
-    show(full ? (file ? "closed" : "summary") : "full");
+    if (full) return collapse();
+    pick(turn.id);
+    show("full");
   }
   // Keep the resting footer to one line. Navigation and code actions belong
   // in the expanded review, where the user has the context to use them.
-  if (inline && mode === "closed" && file) {
-    const paths = new Set(turn.changes.map((change) => change.label));
-    const name = paths.size === 1 ? basename(file.label) : paths.size + " 个文件";
+  if (inline && mode === "closed") {
+    if (alreadyVisible || (!file && atEnd)) return null;
+    const name = !file ? turn.prompt || "无改动" : count === 1 ? primary.title : count + " 个文件";
     return (
       <View
+        onLayout={(e) => resize(e.nativeEvent.layout.width)}
         style={[
           row,
           {
             marginVertical: 8,
             borderRadius: 10,
             backgroundColor: c.surface1,
-            paddingHorizontal: 12,
-            gap: 6,
+            paddingHorizontal: tight ? 8 : 12,
+            gap: tight ? 4 : 6,
           },
         ]}
       >
         <Pressable
-          onPress={() => show("summary")}
+          onPress={() => {
+            pick(turn.id);
+            show(file ? "summary" : "full");
+          }}
           accessibilityRole="button"
-          accessibilityLabel={"展开改动预览 " + name}
+          accessibilityLabel={
+            (atEnd ? "" : "历史 · ") + (file ? "展开改动预览 " : "查看轮次 ") + name
+          }
           accessibilityState={{ expanded: false }}
           testID="t3-preview"
-          style={[row, flex, { minHeight: compact ? 44 : 40, gap: 8 }]}
+          style={[row, flex, { minHeight: compact ? 44 : 40, gap: tight ? 4 : 8 }]}
         >
-          <Icon name="FileCode2" size={16} color={c.foregroundMuted} />
+          <Icon
+            name={atEnd ? (readCount === count ? "CircleCheck" : "FileCode2") : "History"}
+            size={16}
+            color={readCount === count && atEnd ? c.statusSuccess : c.foregroundMuted}
+          />
+          {!atEnd ? (
+            <Text style={{ color: c.foregroundMuted, fontSize: sm }}>
+              {turns.length - index - 1} 轮前
+            </Text>
+          ) : null}
           <Text
             numberOfLines={1}
             ellipsizeMode="middle"
@@ -239,11 +331,34 @@ function Desk({
           >
             {name}
           </Text>
-          <Stats files={turn.changes} theme={theme} />
-          {!compact && selection.picked.size > 0 ? (
-            <Text style={{ fontSize: sm, color: c.accent }}>已选 {selection.picked.size}</Text>
+          {history.status ? (
+            <Text
+              numberOfLines={1}
+              style={{ color: c.foregroundMuted, fontSize: sm, flexShrink: 1 }}
+            >
+              {history.status}
+            </Text>
+          ) : !tight && (atEnd || !small) ? (
+            <Stats files={turn.changes} theme={theme} />
+          ) : null}
+          {!small && readCount > 0 && count > 1 ? (
+            <Text style={{ fontSize: sm, color: c.foregroundMuted }}>
+              {readCount}/{count} 已阅
+            </Text>
+          ) : null}
+          {!small && selection.picked.size > 0 ? (
+            <Text style={{ fontSize: sm, color: accentInk(c) }}>已选 {selection.picked.size}</Text>
           ) : null}
         </Pressable>
+        {!atEnd ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => jump(turns.length - 1)}
+            style={[row, { minHeight: height }]}
+          >
+            <Text style={{ fontSize: sm, color: accentInk(c) }}>回到本轮</Text>
+          </Pressable>
+        ) : null}
         <Pressable
           testID="t3-review-open"
           accessibilityRole="button"
@@ -257,9 +372,13 @@ function Desk({
       </View>
     );
   }
+  // Leave room for the 320px project list, a readable conversation, and
+  // the 370px review. On narrower screens use the inline review. The
+  // explicit command to open an Explorer tab remains available.
+  const roomForPanel = viewport.width >= 320 + 430 + 370;
   const actions = (
     <View style={[row, { gap: 3 }]}>
-      {inline && !compact ? (
+      {inline && !compact && roomForPanel ? (
         <Pressable
           style={actionStyle}
           testID="t3-dock"
@@ -283,7 +402,9 @@ function Desk({
             size={14}
             color={c.accent}
           />
-          <Text style={{ fontSize: sm, fontWeight: "500", color: c.accent }}>{openLabel}</Text>
+          <Text style={{ fontSize: sm, fontWeight: "500", color: accentInk(c) }}>
+            {!full && width < 350 ? "审阅" : openLabel}
+          </Text>
         </Pressable>
       ) : null}
     </View>
@@ -312,7 +433,11 @@ function Desk({
       >
         {summary ? <Icon name="History" size={15} color={c.foregroundMuted} /> : null}
         <Text style={{ fontSize: sm, fontVariant: ["tabular-nums"], color: c.foreground }}>
-          {index + 1} / {turns.length}
+          {tight && position.length > 8
+            ? atEnd
+              ? "本轮"
+              : turns.length - index - 1 + " 轮前"
+            : position}
         </Text>
         <Icon name={menu ? "ChevronUp" : "ChevronDown"} size={13} color={c.foregroundMuted} />
       </Pressable>
@@ -332,8 +457,8 @@ function Desk({
   const label =
     summary && file
       ? grouped
-        ? "已选 " + chosen.length + " 处改动"
-        : basename(file.label)
+        ? "已选 " + chosen.length + " 个文件"
+        : primary.title
       : summary
         ? turn.steps.length
           ? turn.steps.length + " 次操作"
@@ -355,6 +480,24 @@ function Desk({
           : [flex, { backgroundColor: c.surface0 }]
       }
     >
+      {history.status ? (
+        <View
+          style={[row, { paddingHorizontal: 12, paddingVertical: 7, backgroundColor: c.surface1 }]}
+        >
+          <Text style={[flex, { color: c.foregroundMuted, fontSize: sm }]}>
+            {history.status} · 仅显示上次记录
+          </Text>
+          {history.retry ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={history.retry}
+              style={[row, { minHeight: height }]}
+            >
+              <Text style={{ fontSize: sm, color: accentInk(c) }}>重试</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
       {menu ? (
         <>
           <Pressable
@@ -369,12 +512,18 @@ function Desk({
             <Text style={[flex, { color: c.foreground, fontSize: size, fontWeight: "600" }]}>
               选择轮次
             </Text>
-            <Text style={{ color: c.foregroundMuted, fontSize: sm }}>
-              {index + 1} / {turns.length}
+            <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: sm }}>
+              {history.older ? "已载入 " + turns.length + " 轮" : position}
             </Text>
             <Icon name="X" color={c.foregroundMuted} size={16} />
           </Pressable>
-          <TurnList turns={turns} index={index} jump={jump} target={target} />
+          <TurnList
+            turns={turns}
+            index={index}
+            jump={jump}
+            target={target}
+            older={history.status ? undefined : history.older}
+          />
         </>
       ) : null}
       <View style={[!inline && flex, menu && { display: "none" }]}>
@@ -388,18 +537,12 @@ function Desk({
             <Pressable
               testID="t3-preview"
               accessibilityRole="button"
-              aria-expanded={file ? mode !== "closed" : undefined}
-              accessibilityState={file ? { expanded: mode !== "closed" } : undefined}
+              aria-expanded={true}
+              accessibilityState={{ expanded: true }}
               style={[row, flex, { minHeight: height, gap: 7 }]}
-              onPress={file ? () => show(mode === "closed" ? "summary" : "closed") : open}
+              onPress={collapse}
             >
-              {file ? (
-                <Icon
-                  name={mode === "closed" ? "ChevronRight" : "ChevronDown"}
-                  size={14}
-                  color={c.foregroundMuted}
-                />
-              ) : null}
+              {file ? <Icon name="ChevronDown" size={14} color={c.foregroundMuted} /> : null}
               {!small || !file ? (
                 <Icon
                   name={file ? "FileCode2" : turn.steps.length ? "Terminal" : "History"}
@@ -415,7 +558,9 @@ function Desk({
                 {label}
               </Text>
               {count > 1 && !grouped ? (
-                <Text style={{ color: c.foregroundMuted, fontSize: sm }}>等 {count} 处</Text>
+                <Text style={{ color: c.foregroundMuted, fontSize: sm }}>
+                  {tight ? "+" + (count - 1) : "等 " + count + " 个文件"}
+                </Text>
               ) : null}
               {!small ? <Stats files={turn.changes} theme={theme} /> : null}
               {failure && !small ? (
@@ -428,7 +573,7 @@ function Desk({
               {label}
             </Text>
           ) : null}
-          {!summary || !small || !file || mode === "closed" ? switcher : null}
+          {!summary || !small || !file ? switcher : null}
           {inline && full && small ? <View style={flex} /> : null}
           {actions}
         </View>
@@ -446,15 +591,16 @@ function Desk({
                 },
               ]}
             >
+              {!atEnd ? "历史 · " : ""}
               {turn.prompt || "较早的记录"}
             </Text>
             {!atEnd ? (
               <Pressable
                 accessibilityRole="button"
                 onPress={() => jump(turns.length - 1)}
-                style={{ paddingVertical: 6 }}
+                style={[row, { minHeight: compact ? 44 : 30 }]}
               >
-                <Text style={{ fontSize: sm, color: c.accent }}>回到本轮</Text>
+                <Text style={{ fontSize: sm, color: accentInk(c) }}>回到本轮</Text>
               </Pressable>
             ) : null}
           </View>
@@ -465,7 +611,7 @@ function Desk({
               key={turn.id}
               nestedScrollEnabled
               keyboardShouldPersistTaps="handled"
-              style={{ maxHeight: compact ? 208 : 252 }}
+              style={{ maxHeight: short ? 112 : compact ? 208 : 252 }}
             >
               {grouped ? (
                 chosen.map((f) => {
@@ -489,63 +635,101 @@ function Desk({
                           numberOfLines={1}
                           style={[flex, { color: c.foreground, fontSize: sm }]}
                         >
-                          {f.label}
+                          {small ? f.title : f.label}
                         </Text>
                         <Text
-                          style={{ fontSize: sm, color: checked ? c.accent : c.foregroundMuted }}
+                          style={{
+                            fontSize: sm,
+                            color: checked ? accentInk(c) : c.foregroundMuted,
+                          }}
                         >
                           {checked ? "已选文件" : "选择文件"}
                         </Text>
                       </Pressable>
-                      <Lines file={f} target={target} selection={selection} preview selectedOnly />
+                      {f.edits.map((edit, i) => {
+                        if (![...selection.picked].some((key) => key.startsWith(edit.id + ":")))
+                          return null;
+                        return (
+                          <View key={edit.id}>
+                            {f.edits.length > 1 ? (
+                              <Text
+                                style={{
+                                  fontSize: sm,
+                                  color: c.foregroundMuted,
+                                  paddingHorizontal: 12,
+                                }}
+                              >
+                                第 {i + 1} 次编辑
+                              </Text>
+                            ) : null}
+                            <Lines
+                              file={edit}
+                              target={target}
+                              selection={selection}
+                              preview
+                              selectedOnly
+                            />
+                          </View>
+                        );
+                      })}
                     </View>
                   );
                 })
               ) : (
-                <Lines key={file.id} file={file} target={target} selection={selection} preview />
+                <View>
+                  {primary.edits.length > 1 ? (
+                    <Text style={{ padding: 8, color: c.foregroundMuted, fontSize: sm }}>
+                      预览第 {primary.edits.indexOf(file) + 1} 次编辑 · 共 {primary.edits.length} 次
+                    </Text>
+                  ) : null}
+                  <Lines key={file.id} file={file} target={target} selection={selection} preview />
+                </View>
               )}
             </ScrollView>
             <View
               style={[
                 row,
                 {
-                  paddingHorizontal: small ? 9 : 14,
-                  paddingVertical: 4,
+                  paddingHorizontal: tight ? 7 : small ? 9 : 14,
+                  paddingVertical: small ? 2 : 4,
                   borderTopWidth: 1,
                   borderColor: c.border,
                   minHeight: height,
-                  gap: 8,
+                  gap: tight ? 3 : 8,
+                  rowGap: 0,
                   flexWrap: "wrap",
                 },
               ]}
             >
               {small ? switcher : null}
-              <View style={[row, flex]}>
-                {small && !selection.picked.size ? (
-                  <>
-                    {width >= 360 ? <Stats files={turn.changes} theme={theme} /> : null}
+              {!target.readOnly ? (
+                <View style={[row, flex]}>
+                  {small && !selection.picked.size ? (
+                    <>
+                      {!tight && width >= 420 ? <Stats files={turn.changes} theme={theme} /> : null}
+                      <Text
+                        style={{ fontSize: sm, color: c.foregroundMuted, flexShrink: 1 }}
+                        numberOfLines={1}
+                      >
+                        点行多选
+                      </Text>
+                    </>
+                  ) : null}
+                  {!small ? (
                     <Text
-                      style={{ fontSize: sm, color: c.foregroundMuted, flexShrink: 1 }}
                       numberOfLines={1}
+                      style={[flex, { fontSize: sm, color: c.foregroundMuted }]}
                     >
-                      点行多选
+                      {selection.picked.size
+                        ? "已选 " + selection.picked.size + " 项 · 追加到原草稿"
+                        : "点击代码行，可多选"}
                     </Text>
-                  </>
-                ) : null}
-                {!small ? (
-                  <Text
-                    numberOfLines={1}
-                    style={[flex, { fontSize: sm, color: c.foregroundMuted }]}
-                  >
-                    {selection.picked.size
-                      ? "已选 " + selection.picked.size + " 项 · 追加到原草稿"
-                      : "点击代码行，可多选"}
-                  </Text>
-                ) : null}
-              </View>
+                  ) : null}
+                </View>
+              ) : null}
               <DraftActions
                 target={{ ...target, compact: small }}
-                files={turn.changes}
+                groups={groups}
                 selection={selection}
                 defaultFile={file}
                 preview
@@ -557,6 +741,7 @@ function Desk({
           <TurnBody
             key={turn.id}
             turn={turn}
+            groups={groups}
             target={target}
             narrow={small}
             read={read.picked}
@@ -565,299 +750,6 @@ function Desk({
           />
         ) : null}
       </View>
-    </View>
-  );
-}
-function TurnList({
-  turns,
-  index,
-  jump,
-  target,
-}: {
-  turns: Turn[];
-  index: number;
-  jump: (i: number) => void;
-  target: DraftTarget;
-}) {
-  const { theme, compact } = target;
-  const c = theme.colors;
-  const sm = theme.fontSize?.sm ?? 12;
-  return (
-    <ScrollView
-      testID="t3-turn-list"
-      nestedScrollEnabled
-      style={{
-        maxHeight: compact ? 206 : 246,
-        backgroundColor: c.surface0,
-        borderColor: c.border,
-        borderTopWidth: 1,
-        borderBottomWidth: 1,
-        flexShrink: 0,
-      }}
-      keyboardShouldPersistTaps="handled"
-      contentContainerStyle={{ padding: 6, gap: 3 }}
-    >
-      {turns
-        .map((t, i) => ({ t, i }))
-        .reverse()
-        .map(({ t, i }) => {
-          const active = i === index;
-          const failed = t.steps.some((s) => s.status === "failed");
-          return (
-            <Pressable
-              key={t.id}
-              testID={"t3-turn-" + i}
-              accessibilityRole="button"
-              aria-selected={active}
-              accessibilityState={{ selected: active }}
-              onPress={() => jump(i)}
-              style={({ pressed }) => [
-                row,
-                {
-                  borderRadius: 7,
-                  paddingHorizontal: 10,
-                  paddingVertical: 8,
-                  minHeight: 48,
-                  backgroundColor: active ? c.accent + "16" : pressed ? c.surface2 : "transparent",
-                },
-              ]}
-            >
-              <Text
-                style={{
-                  fontSize: sm,
-                  color: active ? c.accent : c.foregroundMuted,
-                  width: 22,
-                  fontVariant: ["tabular-nums"],
-                }}
-              >
-                {String(i + 1).padStart(2, "0")}
-              </Text>
-              <View style={[flex, { gap: 3 }]}>
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    color: c.foreground,
-                    fontWeight: active ? "600" : "400",
-                    fontSize: theme.fontSize?.base ?? 14,
-                  }}
-                >
-                  {t.prompt || "较早的记录"}
-                </Text>
-                <Text
-                  numberOfLines={1}
-                  style={{ fontSize: sm, color: failed ? c.statusDanger : c.foregroundMuted }}
-                >
-                  {failed ? "有失败操作 · " : ""}
-                  {t.changes.length
-                    ? basename(t.changes[0].label) + " · " + t.changes.length + " 处改动"
-                    : t.steps.length + " 次操作"}
-                </Text>
-              </View>
-              <Stats files={t.changes} theme={theme} />
-              {active ? <Icon name="Check" color={c.accent} size={15} /> : null}
-            </Pressable>
-          );
-        })}
-    </ScrollView>
-  );
-}
-function TurnBody({
-  turn,
-  target,
-  read,
-  toggle,
-  selection,
-  narrow,
-}: {
-  selection: ReturnType<typeof useSelection>;
-  narrow: boolean;
-  turn: Turn;
-  target: DraftTarget;
-  read: Set<string>;
-  toggle: (key: string) => void;
-}) {
-  const { theme, compact } = target;
-  const c = theme.colors;
-  const sm = theme.fontSize?.sm ?? 12;
-  const size = theme.fontSize?.base ?? 14;
-  const { steps, changes } = turn;
-  const [log, showLog] = useState(!changes.length);
-  const single = changes.length === 1 ? changes[0] : undefined;
-
-  const reviewed = changes.filter((f) => read.has(f.id)).length;
-  const failed = steps.filter((s) => s.status === "failed").length;
-  return (
-    <View style={target.inline ? { backgroundColor: c.surface0 } : flex}>
-      <View
-        style={[
-          row,
-          { gap: 16, paddingHorizontal: 13, borderBottomWidth: 1, borderColor: c.border },
-        ]}
-      >
-        {["改动 " + changes.length, "操作 " + steps.length].map((label, i) => {
-          const active = log === !!i;
-          return (
-            <Pressable
-              accessibilityRole="button"
-              aria-selected={active}
-              accessibilityState={{ selected: active }}
-              key={i}
-              onPress={() => showLog(!!i)}
-              style={{
-                justifyContent: "center",
-                minHeight: compact ? 44 : 38,
-                borderBottomWidth: 2,
-                borderColor: active ? c.accent : "transparent",
-              }}
-            >
-              <Text style={{ fontSize: size, color: active ? c.foreground : c.foregroundMuted }}>
-                {label}
-              </Text>
-            </Pressable>
-          );
-        })}
-        <View style={flex} />
-        {failed ? <Text style={{ color: c.statusDanger, fontSize: sm }}>{failed} 失败</Text> : null}
-        <Stats files={changes} theme={theme} />
-      </View>
-      <ScrollView
-        key={String(log)}
-        nestedScrollEnabled
-        style={target.inline ? { maxHeight: compact ? 315 : 368 } : flex}
-        contentContainerStyle={{ padding: !log && single ? 0 : 11, gap: 9 }}
-        keyboardShouldPersistTaps="handled"
-      >
-        {log ? (
-          steps.map((step) => (
-            <View
-              key={step.id}
-              style={[row, { paddingVertical: 8, borderBottomWidth: 1, borderColor: c.border }]}
-            >
-              <Icon
-                name={
-                  {
-                    failed: "CircleAlert",
-                    completed: "Check",
-                    running: "Clock",
-                    canceled: "Minus",
-                  }[step.status]
-                }
-                color={
-                  step.status === "failed"
-                    ? c.statusDanger
-                    : step.status === "completed"
-                      ? c.statusSuccess
-                      : c.foregroundMuted
-                }
-                size={15}
-              />
-              <Text style={{ color: c.foregroundMuted, fontSize: sm }}>
-                {labels[step.kind] || step.kind}
-              </Text>
-              <Text selectable style={[flex, { fontSize: sm, color: c.foreground }]}>
-                {step.label}
-              </Text>
-            </View>
-          ))
-        ) : single ? (
-          <View>
-            <View style={[row, { paddingHorizontal: 14, paddingVertical: 10 }]}>
-              <Icon name="FileCode2" color={c.accent} size={16} />
-              <Text
-                numberOfLines={1}
-                ellipsizeMode="middle"
-                style={[flex, { color: c.foreground, fontSize: sm, fontWeight: "600" }]}
-              >
-                {single.label}
-              </Text>
-            </View>
-            <Lines file={single} selection={selection} target={target} flat />
-          </View>
-        ) : (
-          changes.map((file, i) => (
-            <Change
-              key={file.id}
-              file={file}
-              target={target}
-              selection={selection}
-              first={i === 0}
-              read={read.has(file.id)}
-              toggle={() => toggle(file.id)}
-            />
-          ))
-        )}
-        {!(log ? steps : changes).length ? (
-          <Text style={{ color: c.foregroundMuted, fontSize: size, padding: 6 }}>
-            {log ? "本轮没有工具记录。" : "本轮没有可展示的编辑片段。可在「更改」查看工作区差异。"}
-          </Text>
-        ) : null}
-      </ScrollView>
-      {!log && changes.length ? (
-        <View
-          style={[
-            row,
-            {
-              borderTopWidth: 1,
-              borderColor: c.border,
-              paddingHorizontal: 13,
-              paddingVertical: 5,
-              flexWrap: "wrap",
-            },
-          ]}
-        >
-          {single ? (
-            <Pressable
-              accessibilityRole="button"
-              testID="t3-read"
-              onPress={() => toggle(single.id)}
-              style={[row, flex, { minHeight: compact ? 44 : 36, gap: 6 }]}
-            >
-              <Icon
-                name={reviewed ? "CircleCheck" : "Check"}
-                size={16}
-                color={reviewed ? c.statusSuccess : c.foregroundMuted}
-              />
-              <Text
-                numberOfLines={1}
-                style={{ color: reviewed ? c.statusSuccess : c.foregroundMuted, fontSize: sm }}
-              >
-                {reviewed ? "撤销已阅" : "标为已阅"}
-              </Text>
-            </Pressable>
-          ) : (
-            <View style={[flex, { gap: 5 }]}>
-              <Text style={{ color: c.foregroundMuted, fontSize: sm }}>
-                {reviewed}/{changes.length} 已阅
-              </Text>
-              <View
-                style={{
-                  height: 3,
-                  borderRadius: 2,
-                  overflow: "hidden",
-                  backgroundColor: c.surface2,
-                }}
-              >
-                <View
-                  style={{
-                    height: 3,
-                    width: `${(100 * reviewed) / changes.length}%`,
-                    backgroundColor: c.statusSuccess,
-                  }}
-                />
-              </View>
-            </View>
-          )}
-          {!selection.picked.size && !narrow ? (
-            <Text style={{ fontSize: sm, color: c.foregroundMuted }}>点选代码行引用</Text>
-          ) : null}
-          <DraftActions
-            target={{ ...target, compact: narrow }}
-            files={changes}
-            defaultFile={single}
-            selection={selection}
-          />
-        </View>
-      ) : null}
     </View>
   );
 }

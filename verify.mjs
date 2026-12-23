@@ -1,5 +1,8 @@
 import "./verify-scroll.mjs";
 import "./verify-archive.mjs";
+import "./verify-colors.mjs";
+import "./verify-review.mjs";
+import "./verify-switcher.mjs";
 import { projectRows, entryKey } from "./themes/t3code/client/entries.ts";
 import { applyModel, discovering, availableModels } from "./themes/t3code/client/models.ts";
 import {
@@ -293,7 +296,7 @@ function verifySession() {
   assert.equal(reviewTarget(switched, "B", 1, null).agentId, "C");
   assert.equal(reviewTarget(switched, "B", 2, "C").agentId, "B");
   const addition = appendQuote("draft", "file:1\n> code");
-  assert.equal(undoQuote("draft" + addition.text + "more", addition), "draftmore");
+  assert.equal(undoQuote("draft" + addition.text + "more", addition), "draft\nmore");
   assert.equal(undoQuote("draft\nmodified", addition), null);
 }
 verifySession();
@@ -381,6 +384,16 @@ function verifyProjectListing() {
   );
   assert.equal(new Set(rows.map(entryKey)).size, rows.length);
   assert.deepEqual(listing([...all].reverse()).map(entryKey), rows.map(entryKey));
+  const pinnedOffice = listing([one, { ...two, pinned: true }, three, four]);
+  assert.equal(pinnedOffice[1].ref.key, two.ref.key);
+  assert.equal(pinnedOffice[0].ref.key, rows[0].ref.key);
+  const hiddenPin = listing(
+    [one, { ...two, pinned: true, visible: false }, three, four],
+    true,
+    "name",
+  );
+  assert.equal(hiddenPin[0].label, "Atlas");
+  assert.equal(hiddenPin[1].pinned, false);
   assert.equal(listing(all, false).length, 4);
   assert.equal(listing(all, true, "name")[0].label, "Atlas");
   assert.equal(listing([...all.slice(0, 3), { ...four, pinned: true }])[0].label, "Atlas");

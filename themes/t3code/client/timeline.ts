@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useAgent, useHosts, usePaseo } from "@getpaseo/plugin/client";
-import { useQuery } from "@tanstack/react-query";
-import { projectHistory } from "./history";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { InvalidReviewWindow, reviewWindow, type ReviewWindow } from "./history";
 
 type Api = ReturnType<typeof usePaseo>;
 interface Watch {
@@ -77,6 +77,7 @@ function observe(api: Api, key: string, agentId: string, notify: (v: number) => 
 
 export function useHistory(agentId: string, hostId: string) {
   const paseo = usePaseo();
+  const cache = useQueryClient();
   const agent = useAgent(agentId, (a) => ({
     title: a.title,
     workspaceId: a.workspaceId,
@@ -96,19 +97,82 @@ export function useHistory(agentId: string, hostId: string) {
     return observe(paseo, key, agentId, (version) => set({ key, version }));
   }, [key, paseo, enabled, agentId]);
   const version = ticket.key === key ? ticket.version : 0;
+  const queryKey = ["t3code", "review", hostId, agentId, version, agent?.last];
   const query = useQuery({
-    queryKey: ["t3code", "review", hostId, agentId, version, agent?.last],
+    queryKey,
     enabled: enabled && !!version,
-    staleTime: 15000,
+    // A second view must reuse all loaded pages. Fetching just the tail
+    // on mount or focus would drop any older turn being read. Activity, timeline
+    // replacement and reconnect all advance the key. Explicit retry still works.
+    staleTime: Infinity,
     gcTime: 30000,
     retry: 1,
     queryFn: async () => {
       const page = await paseo.agents
         .ref(agentId)
         .timeline.refetch({ direction: "tail", limit: 120, wholeTurns: true });
-      if (page.error) throw new Error(page.error);
-      return projectHistory(page);
+      return reviewWindow(page, agentId);
     },
   });
-  return { agent, online, busy, query };
+  // Keep the last good view mounted across brief disconnects/refetches.
+  // The snapshot is read-only and must never cross host/agent boundaries.
+  const [snapshot, remember] = useState<{ key: string; data: ReviewWindow }>();
+  const data = query.data ?? (snapshot?.key === key ? snapshot.data : undefined);
+  if (query.data && (key !== snapshot?.key || query.data !== snapshot?.data))
+    remember({ key, data: query.data });
+  const status = !online
+    ? "主机离线"
+    : !agent
+      ? "会话暂不可用"
+      : busy
+        ? "本轮正在执行"
+        : query.isError
+          ? "读取记录失败"
+          : !version || query.isPending || query.isFetching
+            ? "正在更新记录"
+            : undefined;
+
+  // Both the footer and explorer observe the same page key. Repeated taps
+  // share a request, and a late result can only update the original set of pages.
+  const cursor = data?.cursor;
+  const earlier = useQuery({
+    queryKey: [...queryKey, "before", cursor, query.dataUpdatedAt],
+    enabled: false,
+    retry: false,
+    gcTime: 0,
+    queryFn: async () => {
+      if (!cursor || !data || status) return false;
+      const page = await paseo.agents.ref(agentId).timeline.refetch({
+        direction: "before",
+        cursor,
+        limit: 120,
+        wholeTurns: true,
+      });
+      const merged = reviewWindow(page, agentId, data);
+      cache.setQueryData<ReviewWindow>(queryKey, (current) =>
+        current === data ? merged : current,
+      );
+      return true;
+    },
+  });
+  const expired = earlier.error instanceof InvalidReviewWindow;
+  return {
+    agent,
+    turns: data?.turns,
+    status: status ?? (expired ? "历史记录已变更" : undefined),
+    retry:
+      online && agent && !busy && !query.isFetching && (query.isError || expired)
+        ? () => void query.refetch()
+        : undefined,
+    older: cursor
+      ? {
+          pending: earlier.isFetching,
+          error: earlier.isError,
+          load: () => void earlier.refetch({ cancelRefetch: false }),
+          refresh: () => void query.refetch(),
+        }
+      : undefined,
+  };
 }
+
+export type ReviewHistory = ReturnType<typeof useHistory>;

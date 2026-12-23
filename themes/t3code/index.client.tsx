@@ -4,6 +4,7 @@ import { z } from "zod";
 import { Preferences, preferences } from "./client/Preferences";
 import {
   useSettings,
+  type PluginSurfaceProps,
   type PluginComposerItemProps,
   type PluginComposerPillItemProps,
   type PluginNewWorkspaceItemProps,
@@ -22,6 +23,18 @@ export default function register(client: PluginClientContext) {
     const active = useSyncExternalStore(subscribe, enabled);
     const state = useSettings(preferences);
     return active && state.status === "ready" ? state.values : null;
+  }
+  function Display(props: PluginSurfaceProps) {
+    const active = useSyncExternalStore(subscribe, enabled);
+    return (
+      <Preferences
+        {...props}
+        active={active}
+        selectView={(active) =>
+          active ? sidebarView.select("threads") : sidebarView.selectDefault()
+        }
+      />
+    );
   }
   function Footer(props: PluginChatFooterItemProps) {
     return useFeatures()?.review ? <ReviewLink {...props} /> : null;
@@ -49,7 +62,7 @@ export default function register(client: PluginClientContext) {
       id: "display",
       title: "显示与交互",
       icon: "Settings",
-      Component: Preferences,
+      Component: Display,
     }),
     client.addCommandCenterItem({
       id: "settings",

@@ -2,7 +2,7 @@ import { Rename } from "./Naming";
 import { useState } from "react";
 import { SidebarRow, measure } from "./Rows";
 import { Toolbar, type Filter } from "./Toolbar";
-import { type Entry, type Group, entryKey, projectRows } from "./entries";
+import { type Entry, type Group, entryKey, projectRows, compareLabels } from "./entries";
 import { useListPosition } from "./useListPosition";
 import { WorkspaceScope } from "./scope";
 import {
@@ -47,7 +47,7 @@ export function Threads(view: PluginSidebarViewProps) {
   const scope = JSON.stringify([hostId, filter, query]);
   const [folds, setFolds] = useState(new Map<string, Set<string>>());
   const closed = folds.get(scope) ?? empty;
-  // Keep processed rows until this view is left. Closing one item must not
+  // Keep processed rows until this view is left or explicitly refreshed. Closing one item must not
   // move the next target under the pointer as read receipts arrive.
   const [kept, keep] = useState<Set<string>>(empty);
   function open(key: string) {
@@ -165,6 +165,7 @@ export function Threads(view: PluginSidebarViewProps) {
       if (all?.length === 1 && agentsPinned.has(all[0].key)) topRows.add(key);
     }
   }
+  let retainedCount = 0;
   const byProject = new Map<string, Entry[]>();
   const dirty = new Set(groups.get("dirty")?.map((w) => w.key));
   const priority = (set: Set<string>) => (a: { key: string }, b: { key: string }) =>
@@ -176,6 +177,7 @@ export function Threads(view: PluginSidebarViewProps) {
       const agents = (byWorkspace.get("match/" + ref.key) ?? []).filter(
         (a) => !allowed || allowed.has(a.key) || (online(a.hostId) && kept.has(a.key)),
       );
+      if (allowed) for (const a of agents) if (!allowed.has(a.key)) retainedCount++;
       const showWorkspace =
         (!allowed && matches.has(ref.key)) || (filter === "待处理" && pending.has(ref.key));
       if (!agents.length && !showWorkspace) continue;
@@ -293,7 +295,7 @@ export function Threads(view: PluginSidebarViewProps) {
           target={editing}
           online={online(editing.hostId)}
           theme={view.theme}
-          finish={() => rename(null)}
+          finish={() => rename((active) => (active === editing ? null : active))}
         />
       ) : (
         <Toolbar
@@ -301,18 +303,21 @@ export function Threads(view: PluginSidebarViewProps) {
           term={term}
           filter={filter}
           counts={counts}
+          retainedCount={retainedCount}
           hostId={hostId}
-          hosts={hosts.map((h) => ({
-            id: h.serverId,
-            label: hostName(h.serverId),
-            online: online(h.serverId),
-          }))}
+          hosts={hosts
+            .map((h) => ({
+              id: h.serverId,
+              label: hostName(h.serverId),
+              online: online(h.serverId),
+            }))
+            .sort((a, b) => compareLabels(a.label, b.label) || compareLabels(a.id, b.id))}
           onSearch={(v) => {
             if (v.trim().toLowerCase() !== query) keep(empty);
             setTerm(v);
           }}
           onFilter={(v) => {
-            if (v !== filter) keep(empty);
+            keep(empty);
             setFilter(v);
           }}
           onHost={(v) => {

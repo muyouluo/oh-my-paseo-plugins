@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import { defineSettings } from "@getpaseo/plugin";
 import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import {
@@ -46,23 +47,32 @@ const progress = defineSettings({
 
 export function useReadMarks(host: string, agent: string, turn: string) {
   const state = useSettings(progress);
+  const writing = useRef(false);
   const toast = useToast();
   const prefix = JSON.stringify([host, agent, turn]) + "/";
   const ids = state.status === "ready" ? state.values.files : [];
   const picked = new Set(
     ids.filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length)),
   );
-  async function toggle(file: string) {
+  async function toggle(file: string): Promise<boolean> {
+    if (writing.current) return false;
     if (state.status !== "ready" || state.saving) {
       toast.show("审阅进度暂不可写，请稍后重试");
-      return;
+      return false;
     }
     const key = prefix + file;
     const files = picked.has(file) ? ids.filter((id) => id !== key) : [...ids, key].slice(-300);
-    if (!(await state.save({ files }, state.revision))) {
-      toast.error("未能保存已阅标记，请重试");
-      void state.reload();
+    writing.current = true;
+    try {
+      if (await state.save({ files }, state.revision)) return true;
+    } catch {
+      // Reconcile with the host even if a transport error interrupted the reply.
+    } finally {
+      writing.current = false;
     }
+    toast.error("未能保存已阅标记，请重试");
+    void state.reload();
+    return false;
   }
   return { picked, toggle };
 }
@@ -73,37 +83,65 @@ export const sortOptions = [
 ] as const;
 const sections = [
   [
-    "外观",
+    "侧栏",
     [
-      [
-        "showProvider",
-        "会话显示服务商图标",
-        "默认只在有状态时显示标记。点击项目图标可更改本机配色和符号。",
-      ],
-      ["inlineStats", "侧栏显示 Git 增删数", "同一目录只显示一次。可在工作区菜单查看分支和改动。"],
+      ["mergeProjects", "合并同名项目", "不同主机和目录仍可单独新建工作区。"],
+      ["compactRows", "合并单会话工作区", "工作区只有一个会话时只显示一行。"],
+      ["showProvider", "会话显示服务商图标", "运行、审批和未读状态优先显示。"],
+      ["inlineStats", "侧栏显示 Git 增删数", "同一目录只显示一次。"],
     ],
   ],
   [
-    "导航",
+    "新建与切换",
     [
-      ["mergeProjects", "合并同名项目", "按主机和目录分段，每个来源单独新建工作区。"],
-      ["compactRows", "合并单会话工作区", "只有一个会话时共用一行。右键或长按可管理工作区。"],
+      ["naming", "新建工作区时命名", "名称留空时沿用自动命名。"],
+      ["starter", "新会话快捷操作", "查看工作位置，把任务模板追加到草稿。"],
+      ["switcher", "增强模型选择器", "新会话可选服务商，已有会话可切换同一服务商的模型。"],
+      ["desktopPill", "桌面会话快捷按钮", "在输入框上方显示「会话与模型」。"],
     ],
   ],
-  [
-    "会话",
-    [
-      ["switcher", "增强模型选择器", "在新会话助手和手机会话中切换模型。"],
-      ["desktopPill", "桌面会话快捷按钮", "在桌面输入框上方显示「会话与模型」，需开启增强选择器。"],
-      ["starter", "新会话快捷操作", "从草稿工具栏查看目录、插入任务模板。"],
-      ["naming", "新建工作区时命名", "在创建表单中显示工作区名称。"],
-    ],
-  ],
-  ["审阅", [["review", "对话内审阅", "仅在本轮有文件改动时显示摘要。分栏可从命令中心打开。"]]],
+  ["审阅", [["review", "对话内审阅", "在对话末尾查看改动，选中代码后可引用到草稿。"]]],
 ] as const;
-export function Preferences({ theme }: PluginSurfaceProps) {
+
+interface Activation {
+  active: boolean;
+  selectView: (active: boolean) => Promise<void>;
+}
+
+export function Preferences({ theme, active, selectView }: PluginSurfaceProps & Activation) {
+  const [switching, setSwitching] = useState(false);
+  const [confirmClear, setConfirmClear] = useState<string | null>(null);
+  const toast = useToast();
   const state = useSettings(preferences);
   const history = useSettings(progress);
+  async function changeView(value: boolean) {
+    if (switching || value === active) return;
+    setSwitching(true);
+    try {
+      await selectView(value);
+      toast.show(value ? "已启用 T3 Code 侧栏" : "已恢复默认侧栏");
+    } catch {
+      toast.error("未能切换侧栏，请重试");
+    } finally {
+      setSwitching(false);
+    }
+  }
+  const records = history.status === "ready" ? history.values.files.length : 0;
+  async function clearMarks() {
+    if (history.status !== "ready" || history.saving || !records) return;
+    if (confirmClear !== history.revision) {
+      setConfirmClear(history.revision);
+      return;
+    }
+    setConfirmClear(null);
+    // Do not clear marks made in another surface after the confirmation appeared.
+    if (await history.save({ files: [] }, history.revision)) toast.show("已清空本设备的已阅标记");
+    else {
+      toast.error("未能清空标记，记录可能已更新");
+      void history.reload();
+    }
+  }
+  const confirming = history.status === "ready" && !!records && confirmClear === history.revision;
   if (state.status === "loading")
     return <Text style={{ color: theme.colors.foregroundMuted }}>正在读取设置…</Text>;
   if (state.status !== "ready")
@@ -118,29 +156,49 @@ export function Preferences({ theme }: PluginSurfaceProps) {
       </SettingsCard>
     );
   return (
-    <View style={{ gap: 18 }}>
+    <View style={{ gap: 6 }}>
       {sections.map(([section, items]) => (
         <SettingsSection title={section} key={section}>
           <SettingsCard>
-            {section === "导航" ? (
-              <SettingsSelect<"created" | "name">
-                label="项目排序"
-                hint="置顶优先。阅读和新消息不会改变顺序。"
-                options={sortOptions}
-                value={state.values.projectOrder}
-                disabled={state.saving}
-                onValueChange={(projectOrder) =>
-                  void state.save({ ...state.values, projectOrder }, state.revision)
-                }
-              />
+            {section === "侧栏" ? (
+              <>
+                <SettingsSwitch
+                  label="使用 T3 Code 侧栏"
+                  hint={
+                    active
+                      ? "可在「外观」中单独选择深色或浅色主题。"
+                      : "开启后可使用下方功能。主题在「外观」中选择。"
+                  }
+                  testID="t3-setting-active"
+                  value={active}
+                  disabled={switching}
+                  onValueChange={(value) => void changeView(value)}
+                />
+                <SettingsSelect<"created" | "name">
+                  testID="t3-setting-order"
+                  label="项目排序"
+                  hint="始终优先显示置顶项目。"
+                  options={sortOptions}
+                  value={state.values.projectOrder}
+                  disabled={state.saving}
+                  onValueChange={(projectOrder) =>
+                    void state.save({ ...state.values, projectOrder }, state.revision)
+                  }
+                />
+              </>
             ) : null}
             {items.map(([key, label, hint]) => (
               <SettingsSwitch
                 key={key}
+                testID={"t3-setting-" + key}
                 label={label}
-                hint={hint}
+                hint={
+                  key === "desktopPill" && !state.values.switcher
+                    ? "开启增强模型选择器后可用。"
+                    : hint
+                }
                 disabled={state.saving || (key === "desktopPill" && !state.values.switcher)}
-                value={state.values[key]}
+                value={key === "desktopPill" && !state.values.switcher ? false : state.values[key]}
                 onValueChange={(value) =>
                   void state.save({ ...state.values, [key]: value }, state.revision)
                 }
@@ -150,15 +208,33 @@ export function Preferences({ theme }: PluginSurfaceProps) {
           {section === "审阅" ? (
             <SettingsCard>
               <SettingsAction
-                label="已阅记录"
-                hint="仅保留最近 300 个片段的标记，不保存代码。"
-                actionLabel="清空标记"
-                disabled={
-                  history.status !== "ready" || !history.values.files.length || history.saving
+                testID={confirming ? "t3-cancel-clear" : "t3-clear-read"}
+                label={confirming ? "清空本设备的已阅标记？" : "已阅记录"}
+                hint={
+                  confirming
+                    ? "清空后无法恢复。会话和文件不受影响。"
+                    : records
+                      ? "本设备已保存 " + records + " 条标记，最多保留 300 条。"
+                      : "仅在此设备保存标记，不保存代码。"
                 }
-                onPress={() => void history.reset()}
-                error={history.saveError ?? undefined}
+                actionLabel={confirming ? "取消" : "清空标记"}
+                disabled={!records || history.saving}
+                onPress={() => (confirming ? setConfirmClear(null) : void clearMarks())}
+                error={
+                  history.status === "error" || history.status === "invalid"
+                    ? history.error
+                    : (history.saveError ?? undefined)
+                }
               />
+              {confirming ? (
+                <SettingsAction
+                  label={"移除 " + records + " 条已阅标记"}
+                  actionLabel="确认清空"
+                  testID="t3-confirm-clear"
+                  disabled={history.saving}
+                  onPress={() => void clearMarks()}
+                />
+              ) : null}
             </SettingsCard>
           ) : null}
         </SettingsSection>
@@ -167,7 +243,7 @@ export function Preferences({ theme }: PluginSurfaceProps) {
         <Text style={{ color: theme.colors.statusDanger }}>{state.saveError}</Text>
       ) : null}
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
-        偏好保存在本设备。多主机使用时，请分别在各主机更新 T3 Code。
+        设置保存在本设备。使用多台主机时，请分别更新插件。
       </Text>
     </View>
   );

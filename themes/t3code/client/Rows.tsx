@@ -1,3 +1,4 @@
+import { sidebarColors } from "./palettes";
 import { hint } from "./web";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -30,6 +31,27 @@ const line = { flexDirection: "row", alignItems: "center" } as const;
 const center = { justifyContent: "center", alignItems: "center" } as const;
 const flex = { minWidth: 0, flex: 1 };
 const numbers = { fontVariant: ["tabular-nums" as const] };
+
+// The light palette selects a white row on an almost white sidebar. Paint
+// the outline over it so focus never changes text width or hit positions.
+function Outline({ color }: { color: string }) {
+  if (color === "transparent") return null;
+  return (
+    <View
+      pointerEvents="none"
+      style={{
+        position: "absolute",
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
+        borderRadius: 8,
+        borderColor: color,
+        borderWidth: 1,
+      }}
+    />
+  );
+}
 
 function touch(view: Sidebar) {
   return view.layout.compact || view.layout.platform !== "web";
@@ -76,6 +98,7 @@ function Project({
   const project = useProject(ref);
   const [editing, setEditing] = useState(false);
   const { colors: c, fontSize } = view.theme;
+  const ink = sidebarColors(c);
   const { height, section } = measure(view);
   const compact = touch(view);
   const source = item.kind === "source";
@@ -92,7 +115,7 @@ function Project({
         style={[
           line,
           flex,
-          { height, borderRadius: 8, backgroundColor: hover ? c.surface1 : "transparent" },
+          { height, borderRadius: 8, backgroundColor: hover ? ink.hover : "transparent" },
         ]}
       >
         {(!source || editing) && (
@@ -115,7 +138,7 @@ function Project({
             .filter(Boolean)
             .join(" · ")}
           onPress={() => fold(item.foldKey)}
-          onLongPress={compact ? menu : undefined}
+          onLongPress={menu}
           style={[line, flex, { height, paddingRight: group ? 8 : compact ? 0 : 28 }]}
         >
           {source ? (
@@ -128,14 +151,16 @@ function Project({
               numberOfLines={1}
               style={{
                 flexShrink: 1,
-                color: source ? c.foregroundMuted : c.foreground,
+                color: source ? c.foregroundMuted : ink.text,
                 fontSize: source ? size : (fontSize?.base ?? 14),
                 fontWeight: source ? "500" : "600",
               }}
             >
               {label}
             </Text>
-            {pinned ? <Icon name="Pin" size={12} color={c.accent} /> : null}
+            {pinned && (!group || !expanded) ? (
+              <Icon name="Pin" size={12} color={c.accent} />
+            ) : null}
             <Icon
               name={expanded ? "ChevronDown" : "ChevronRight"}
               size={13}
@@ -204,27 +229,27 @@ function badge(
   state: ReturnType<typeof activity>,
   unresolved: boolean,
   retained: string | undefined,
-  c: Sidebar["theme"]["colors"],
+  ink: ReturnType<typeof sidebarColors>,
 ) {
   if (state === "permission" || unresolved)
     return {
       label: state === "permission" ? "待确认" : "需输入",
       icon: "TriangleAlert",
-      color: c.statusWarning,
+      color: state === "permission" ? ink.approval : ink.input,
     };
   switch (state) {
     case "error":
-      return { label: "失败", icon: "CircleX", color: c.statusDanger };
+      return { label: "失败", icon: "CircleX", color: ink.failure };
     case "running":
-      return { label: "运行中", icon: "CircleDashed", color: c.accent };
+      return { label: "运行中", icon: "CircleDashed", color: ink.work };
     case "waiting":
-      return { label: "等待", icon: "Clock", color: c.foregroundMuted };
+      return { label: "等待", icon: "Clock", color: ink.detail };
     case "unread":
-      return { label: "未读", icon: null, color: c.accent };
+      return { label: "未读", icon: null, color: ink.unread };
     case "offline":
-      return { label: "离线", icon: "CloudOff", color: c.foregroundMuted };
+      return { label: "离线", icon: "CloudOff", color: ink.detail };
     default:
-      return { label: retained, icon: retained ? "Check" : null, color: c.foregroundMuted };
+      return { label: retained, icon: retained ? "Check" : null, color: ink.detail };
   }
 }
 
@@ -254,6 +279,7 @@ function Conversation({
     model: a.model,
   }));
   const { colors: c, fontSize } = view.theme;
+  const ink = sidebarColors(c);
   const { height } = measure(view);
   const compact = touch(view);
   if (!agent) return <View style={{ height }} />;
@@ -266,13 +292,27 @@ function Conversation({
   const name = agent.alias || workspace?.title || title;
   const favorite = pinned || workspace?.pinned;
   // Keep the state marker visible when the trailing time gives way to tools.
-  const { label: status, color, icon } = badge(state, !!item.single?.unresolved, item.retained, c);
-  const quickArchive =
-    online &&
-    !urgency &&
-    (agent.status === "idle" || agent.status === "closed") &&
-    !agent.requiresAttention &&
-    !agent.backgroundWork.count;
+  const {
+    label: status,
+    color,
+    icon,
+  } = badge(state, !!item.single?.unresolved, item.retained, ink);
+  // Unread already has a leading dot and a stronger title. Keep the
+  // timestamp so the latest activity remains visible in the queue.
+  const trailing = online && state !== "unread" ? status : undefined;
+  const blockedReason = !online
+    ? "请先连接主机"
+    : urgency
+      ? "请先处理会话中的输入或审批请求"
+      : state === "running"
+        ? "运行结束后可归档"
+        : agent.requiresAttention
+          ? "请先查看会话中的新消息或错误"
+          : agent.backgroundWork.count
+            ? "请先等待后台任务结束"
+            : agent.status !== "idle" && agent.status !== "closed"
+              ? "会话空闲后可归档"
+              : undefined;
 
   return (
     <ActionRow
@@ -288,18 +328,20 @@ function Conversation({
         alias: agent.alias,
         workspace,
         workspaceId: agent.workspaceId,
-        quickArchive,
+        quickArchive: !blockedReason,
+        blockedReason,
       }}
     >
       {(menu, hover) => (
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ selected: active }}
-          ref={hint([name, agent.provider, host, !online && "离线"].filter(Boolean).join(" · "))}
+          aria-current={active ? "page" : undefined}
+          ref={hint([name, agent.provider, host, status].filter(Boolean).join(" · "))}
           accessibilityLabel={[name, status, favorite && "已置顶", agent.provider, host]
             .filter(Boolean)
             .join(" · ")}
-          onLongPress={compact ? menu : undefined}
+          onLongPress={menu}
           onPress={() => {
             onOpen(ref.key);
             view.navigation.openAgent(ref);
@@ -312,10 +354,11 @@ function Conversation({
               paddingLeft: workspace ? 0 : 17,
               paddingRight: compact ? 44 : 0,
               borderRadius: 8,
-              backgroundColor: active ? c.surface2 : pressed || hover ? c.surface1 : "transparent",
+              backgroundColor: active ? ink.active : pressed || hover ? ink.hover : "transparent",
             },
           ]}
         >
+          {active ? <Outline color={ink.outline} /> : null}
           {!workspace && !active ? (
             <View
               pointerEvents="none"
@@ -332,7 +375,7 @@ function Conversation({
             {icon ? (
               <Icon name={icon} size={14} color={color} />
             ) : state === "unread" ? (
-              <View style={{ width: 7, height: 7, backgroundColor: c.accent, borderRadius: 4 }} />
+              <View style={{ width: 7, height: 7, backgroundColor: ink.unread, borderRadius: 4 }} />
             ) : favorite ? (
               <Icon name="Pin" size={13} color={c.accent} />
             ) : showProvider ? (
@@ -351,7 +394,7 @@ function Conversation({
               {
                 fontSize: fontSize?.base ?? 14,
                 fontWeight: active || state === "unread" ? "500" : "400",
-                color: active || state === "unread" ? c.foreground : c.foregroundMuted,
+                color: active || state === "unread" || urgency ? ink.text : ink.normal,
               },
             ]}
           >
@@ -372,10 +415,10 @@ function Conversation({
               style={{
                 ...numbers,
                 fontSize: fontSize?.sm ?? 12,
-                color: status ? color : c.foregroundMuted,
+                color: trailing ? color : ink.detail,
               }}
             >
-              {(online && status) || timestamp(agent.lastActivityAt)}
+              {trailing || timestamp(agent.lastActivityAt)}
             </Text>
           </View>
         </Pressable>
@@ -397,6 +440,7 @@ function Workspace({
     item;
   const workspace = useWorkspace(ref);
   const { colors: c, fontSize } = view.theme;
+  const ink = sidebarColors(c);
   const { height } = measure(view);
   const compact = touch(view);
   if (!workspace) return <View style={{ height }} />;
@@ -409,6 +453,7 @@ function Workspace({
     pinned,
     online,
     count,
+    visibleCount,
     branch: workspace.branch,
     shared: item.shared,
     worktree: workspace.kind === "worktree",
@@ -431,11 +476,16 @@ function Workspace({
     : online && !expanded && workspace.indicator !== "done"
       ? workspace.indicatorLabel
       : null;
-  const textColor = unresolved
-    ? c.statusWarning
-    : workspace.indicator === "failed"
-      ? c.statusDanger
-      : c.accent;
+  const textColor =
+    unresolved || workspace.indicator === "needs_input"
+      ? ink.input
+      : workspace.indicator === "failed"
+        ? ink.failure
+        : workspace.indicator === "attention"
+          ? ink.unread
+          : workspace.indicator === "running"
+            ? ink.work
+            : ink.detail;
 
   return (
     <ActionRow view={view} target={target}>
@@ -447,16 +497,17 @@ function Workspace({
             {
               height,
               borderRadius: 8,
-              backgroundColor: current ? c.surface2 : hover ? c.surface1 : "transparent",
+              backgroundColor: current ? ink.active : hover ? ink.hover : "transparent",
             },
           ]}
         >
+          {current ? <Outline color={ink.outline} /> : null}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={(hasChildren ? (expanded ? "折叠" : "展开") : "打开") + name}
             accessibilityState={hasChildren ? { expanded } : undefined}
             onPress={() => (hasChildren ? fold(ref.key) : view.navigation.openWorkspace(ref))}
-            onLongPress={compact ? menu : undefined}
+            onLongPress={menu}
             style={[center, { height, width: compact ? 44 : 34 }]}
           >
             <Icon
@@ -468,11 +519,12 @@ function Workspace({
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ selected: current }}
+            aria-current={current ? "page" : undefined}
             ref={hint([name, host].join(" · "))}
             accessibilityLabel={[name, host, status, visibleCount + " 个会话"]
               .filter(Boolean)
               .join(" · ")}
-            onLongPress={compact ? menu : undefined}
+            onLongPress={menu}
             onPress={() => view.navigation.openWorkspace(ref)}
             style={[line, flex, { height, gap: 4, paddingRight: compact ? 44 : 0 }]}
           >
@@ -483,7 +535,7 @@ function Workspace({
                 flex,
                 {
                   fontSize: fontSize?.base ?? 14,
-                  color: hasChildren ? c.foreground : c.foregroundMuted,
+                  color: hasChildren ? ink.text : ink.normal,
                   fontWeight: "500",
                 },
               ]}
@@ -499,11 +551,11 @@ function Workspace({
               </Text>
             ) : null}
             {item.stats ? <GitStat view={view} diff={workspace.diffStat} /> : null}
-            <View style={[center, { width: 28, marginLeft: compact ? 0 : 28 }]}>
+            <View style={[center, { width: compact ? 44 : 28, marginLeft: compact ? 0 : 28 }]}>
               {visibleCount ? (
                 <Text
                   numberOfLines={1}
-                  style={{ ...numbers, fontSize: fontSize?.sm ?? 12, color: c.foregroundMuted }}
+                  style={{ ...numbers, fontSize: fontSize?.sm ?? 12, color: ink.detail }}
                 >
                   {visibleCount > 99 ? "99+" : visibleCount}
                 </Text>

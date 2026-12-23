@@ -1,7 +1,8 @@
-import { hint } from "./web";
+import { fieldOutline, hint } from "./web";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { View, Pressable, Text, Modal as NativeModal, useWindowDimensions } from "react-native";
-import { Icon, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { View, Pressable, Text } from "react-native";
+import { DesktopMenu, type Anchor } from "./DesktopMenu";
+import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import {
   getPaseoClient,
   useAgent,
@@ -30,6 +31,7 @@ export type WorkspaceTarget = Common & {
   shared: boolean;
   worktree: boolean;
   count: number;
+  visibleCount: number;
   diff: { additions: number; deletions: number } | null;
 };
 type SessionTarget = Common & {
@@ -38,6 +40,7 @@ type SessionTarget = Common & {
   originalTitle: string;
   workspaceId: string;
   quickArchive: boolean;
+  blockedReason?: string;
   workspace?: WorkspaceTarget;
 };
 type Target =
@@ -45,12 +48,21 @@ type Target =
   | SessionTarget
   | (Common & { ref: ProjectRef; editIcon: () => void });
 type Props = { view: PluginSidebarViewProps; target: Target };
-type Anchor = { x: number; y: number };
-type CommandEvent = { preventDefault(): void; stopPropagation(): void };
+type CommandEvent = {
+  clientX?: number;
+  clientY?: number;
+  preventDefault(): void;
+  stopPropagation(): void;
+};
 const labels = { agent: "会话", workspace: "工作区", project: "项目" };
 
 function workspaceOf(target: Target) {
   return "rename" in target ? target : "alias" in target ? target.workspace : undefined;
+}
+
+function shortName(name: string) {
+  const text = Array.from(name.trim().replace(/\s+/g, " "));
+  return text.length > 18 ? text.slice(0, 18).join("") + "…" : text.join("");
 }
 
 function userError(error: unknown) {
@@ -67,10 +79,11 @@ export function ActionRow({
   view,
   target,
   children,
-}: Props & { children: (open: () => void, hover: boolean) => ReactNode }) {
+}: Props & { children: (onLongPress: (() => void) | undefined, hover: boolean) => ReactNode }) {
   const [hover, setHover] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [anchor, show] = useState<Anchor | null>(null);
+  const [anchor, show] = useState<Anchor | "sheet" | null>(null);
+  const [touching, touch] = useState(false);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
   const container = useRef<View>(null);
@@ -101,7 +114,7 @@ export function ActionRow({
 
   function menu() {
     if (busy || anchor) return;
-    if (!desktop) return show({ x: 0, y: 0 });
+    if (!desktop || touching) return show("sheet");
     const at = version.current;
     container.current?.measureInWindow((x, y, width) => {
       if (version.current === at) {
@@ -113,12 +126,28 @@ export function ActionRow({
   function context(event: CommandEvent) {
     event.preventDefault();
     event.stopPropagation();
-    menu();
+    if (busy || anchor) return;
+    // A secondary click should open the menu at the pointer. Key events
+    // (including Shift+F10) use the row's trailing controls as their anchor.
+    if (desktop && !touching && event.clientX && event.clientY) {
+      refocusing.current = focused;
+      show({ x: event.clientX, y: event.clientY });
+    } else menu();
   }
   const events =
     view.layout.platform === "web"
       ? {
           onContextMenu: context,
+          // Wide touch screens share the desktop layout. Enable long press
+          // for the finger gesture only. Holding the mouse still opens a row.
+          onTouchStartCapture: () => touch(true),
+          onTouchCancelCapture: () => touch(false),
+          // A touch browser may synthesize a click at the release point,
+          // now over the sheet. Consume just the gesture that opened it.
+          onTouchEndCapture: (event: { preventDefault(): void }) => {
+            if (anchor) event.preventDefault();
+            touch(false);
+          },
           onKeyDownCapture: (event: CommandEvent & { key: string; shiftKey: boolean }) => {
             setFocused(true);
             if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
@@ -142,7 +171,8 @@ export function ActionRow({
             refocusing.current = null;
           },
           onBlur: () => setFocused(false),
-          onPointerEnter: () => setHover(true),
+          onPointerEnter: (e: { nativeEvent: { pointerType?: string } }) =>
+            setHover(e.nativeEvent.pointerType !== "touch"),
           onPointerLeave: () => {
             pointerDown.current = false;
             setHover(false);
@@ -156,7 +186,13 @@ export function ActionRow({
     if (!item.online || !item.quickArchive) throw new Error("请先确认会话已读、空闲且在线");
     await archiveSession(getPaseoClient(item.ref.hostId), item, () => at === version.current);
     lastArchiveAt = Date.now();
-    toast.show("会话已归档，可在命令中心的已归档列表中恢复");
+    toast.show(
+      item.host +
+        " · 已归档「" +
+        shortName(item.name) +
+        "」。在原工作区的「命令中心 → 已归档」恢复",
+      { durationMs: 5200 },
+    );
   }
 
   async function quick(item: SessionTarget) {
@@ -178,7 +214,7 @@ export function ActionRow({
     const disabled = busy || (archive && (!item?.online || !item.quickArchive));
     const label = archive
       ? "归档会话 · " + target.name + " · " + target.host
-      : target.name + " 的操作";
+      : target.name + " 的操作 · " + target.host;
     // Desktop keeps the primary action on the outer edge. Touch layouts
     // always show the menu there, even next to a project creation button.
     const right = desktop && !archive ? size : 0;
@@ -188,7 +224,9 @@ export function ActionRow({
         style={{ position: "absolute", right, width: size, height: size, opacity: tools ? 1 : 0 }}
       >
         <Pressable
-          ref={hint(archive ? (disabled ? "请先检查会话状态" : "归档会话") : "更多操作")}
+          ref={hint(
+            archive && disabled ? label + "，" + (item?.blockedReason ?? "正在归档") : label,
+          )}
           testID={archive ? "t3-archive-agent" : "t3-more-" + target.ref.kind}
           accessibilityRole="button"
           accessibilityLabel={label}
@@ -224,7 +262,7 @@ export function ActionRow({
   return (
     <>
       <View ref={container} {...events} style={[row, { gap: 0 }]}>
-        {children(menu, desktop && tools)}
+        {children(!desktop || touching ? menu : undefined, desktop && tools)}
         {control(false)}
         {desktop && session ? control(true, session) : null}
       </View>
@@ -233,7 +271,7 @@ export function ActionRow({
           key={JSON.stringify([target.ref.key, workspace?.ref.key, workspace?.count])}
           view={view}
           target={target}
-          anchor={desktop ? anchor : null}
+          anchor={anchor === "sheet" ? null : anchor}
           archiveAgent={archiveAgent}
           archiveGroup={async (group) => {
             const at = version.current;
@@ -242,7 +280,7 @@ export function ActionRow({
               group,
               () => version.current === at,
             );
-            toast.show("工作区已归档");
+            toast.show(group.host + " · 工作区「" + shortName(group.name) + "」已归档");
           }}
           close={() => {
             show(null);
@@ -251,68 +289,6 @@ export function ActionRow({
         />
       ) : null}
     </>
-  );
-}
-
-// The sidebar view has no SDK popover anchor. React Native's transparent modal
-// supplies focus trapping, focus return and Escape without reaching into the DOM.
-function DesktopMenu({
-  view,
-  anchor,
-  close,
-  children,
-}: {
-  view: PluginSidebarViewProps;
-  anchor: Anchor;
-  close: () => void;
-  children: ReactNode;
-}) {
-  const { width, height } = useWindowDimensions();
-  const [measured, measure] = useState(0);
-  const c = view.theme.colors;
-  const menuWidth = Math.min(278, width - 20);
-  const maxHeight = Math.max(80, height - 20);
-  const left = Math.max(10, Math.min(width - menuWidth - 10, anchor.x));
-  const top = Math.max(10, Math.min(height - measured - 10, anchor.y - 6));
-  return (
-    <NativeModal transparent visible onRequestClose={close} animationType="none">
-      <View style={flex} {...{ onContextMenu: (e: CommandEvent) => e.preventDefault() }}>
-        <View
-          testID="t3-dismiss-menu"
-          style={flex}
-          onStartShouldSetResponder={() => true}
-          onResponderRelease={close}
-        />
-        <View
-          testID="t3-context-menu"
-          onLayout={(event) => measure(event.nativeEvent.layout.height)}
-          style={{
-            position: "absolute",
-            left,
-            top,
-            width: menuWidth,
-            maxHeight,
-            opacity: measured ? 1 : 0,
-            borderWidth: 1,
-            borderColor: c.border,
-            borderRadius: 12,
-            backgroundColor: c.surface1,
-            shadowColor: c.surface0,
-            shadowOpacity: 0.28,
-            shadowOffset: { width: 0, height: 6 },
-            shadowRadius: 18,
-          }}
-        >
-          <ScrollView
-            keyboardShouldPersistTaps="handled"
-            style={{ flexGrow: 0, borderRadius: 12 }}
-            contentContainerStyle={{ padding: 6, gap: 2 }}
-          >
-            {children}
-          </ScrollView>
-        </View>
-      </View>
-    </NativeModal>
   );
 }
 
@@ -382,6 +358,7 @@ function Options({
   const toast = useToast();
   const [page, go] = useState<"actions" | "archive" | "alias">("actions");
   const [name, input] = useState(session?.alias ?? "");
+  const [editingAlias, focusAlias] = useState(false);
   const [expanded, expand] = useState(false);
   const [error, fail] = useState("");
   const [busy, setBusy] = useState(false);
@@ -404,12 +381,19 @@ function Options({
       setBusy(false);
     }
   }
-  function action(label: string, icon: string, fn: () => void, disabled = false, danger = false) {
+  function action(
+    label: string,
+    icon: string,
+    fn: () => void,
+    disabled = false,
+    danger = false,
+    accessibleLabel = label,
+  ) {
     const color = danger ? c.statusDanger : c.foreground;
     return (
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={label}
+        accessibilityLabel={accessibleLabel}
         accessibilityState={{ disabled: disabled || busy }}
         disabled={disabled || busy}
         onPress={(event) => {
@@ -469,6 +453,17 @@ function Options({
           toast.show(pinned ? "已取消置顶" : "已置顶");
         }),
       ref.kind === "workspace" ? !online : pins.status !== "ready",
+    );
+  }
+  const [initialAlias] = useState(session?.alias);
+  const changedAlias = !!session && initialAlias !== session.alias;
+  function saveAlias() {
+    if (!session || !online || busy || changedAlias) return;
+    if (session.alias === name.trim()) return close();
+    void perform(() =>
+      getPaseoClient(session.ref.hostId)
+        .agents.ref(session.ref.id)
+        .setMetadata({ [aliasKey]: name.trim() || null }),
     );
   }
   const confirm = page === "archive" ? group : undefined;
@@ -607,7 +602,10 @@ function Options({
       ) : confirm ? (
         <>
           <Text style={{ color: c.statusWarning, fontSize: base, padding: 10 }}>
-            本工作区及全部会话将归档，当前可见 {confirm.count} 个会话。正在执行的任务可能停止。
+            将归档整个工作区{confirm.count ? "和全部 " + confirm.count + " 个会话" : ""}。
+            {confirm.count > confirm.visibleCount
+              ? "其中 " + (confirm.count - confirm.visibleCount) + " 个会话未在当前筛选中显示。"
+              : ""}
             {confirm.worktree
               ? "如果这是最后一个引用，Paseo 可能同时移除托管的工作树。请先保存更改。"
               : "如果目录由 Paseo 托管，归档最后一个引用也可能移除目录。"}
@@ -618,40 +616,40 @@ function Options({
             () => void perform(() => archiveGroup(confirm)),
             !online,
             true,
+            "确认归档工作区 · " + host + " · " + confirm.name,
           )}
         </>
       ) : session ? (
         <>
           <Text style={{ color: c.foregroundMuted, fontSize: sm, padding: 8 }}>
-            仅修改显示名称，留空恢复原名。
+            {changedAlias ? "别名已在别处修改，请重新打开。" : "仅修改显示名称，留空恢复原名。"}
           </Text>
           <TextInput
             accessibilityLabel="会话别名"
             value={name}
+            onSubmitEditing={saveAlias}
+            returnKeyType="done"
+            selectTextOnFocus
+            placeholder={session.originalTitle}
+            placeholderTextColor={c.foregroundMuted}
             onChangeText={input}
+            onFocus={() => focusAlias(true)}
+            onBlur={() => focusAlias(false)}
             autoFocus
             maxLength={128}
-            editable={!busy}
+            editable={online && !busy && !changedAlias}
             style={{
+              ...fieldOutline,
+              fontSize: base,
               color: c.foreground,
-              borderColor: c.border,
+              borderColor: editingAlias ? c.accent : c.border,
               borderWidth: 1,
               padding: 10,
               borderRadius: 8,
               minHeight: 44,
             }}
           />
-          {action(
-            "保存别名",
-            "Check",
-            () =>
-              void perform(() =>
-                getPaseoClient(session.ref.hostId)
-                  .agents.ref(session.ref.id)
-                  .setMetadata({ [aliasKey]: name.trim() || null }),
-              ),
-            !online,
-          )}
+          {action("保存别名", "Check", saveAlias, !online || changedAlias)}
         </>
       ) : null}
       {error ? (
@@ -669,7 +667,7 @@ function Options({
   ) : (
     <Modal
       open
-      title={labels[detail.ref.kind] + "操作"}
+      title={confirm ? host + " · " + shortName(title) : labels[detail.ref.kind] + "操作"}
       onOpenChange={(open) => {
         if (!open) dismiss();
       }}

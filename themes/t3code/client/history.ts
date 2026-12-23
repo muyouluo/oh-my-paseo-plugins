@@ -1,7 +1,7 @@
 import type { usePaseo } from "@getpaseo/plugin/client";
 
 type Agent = ReturnType<ReturnType<typeof usePaseo>["agents"]["ref"]>;
-type Page = Awaited<ReturnType<Agent["timeline"]["refetch"]>>;
+export type Page = Awaited<ReturnType<Agent["timeline"]["refetch"]>>;
 type Tool = Extract<Page["entries"][number]["item"], { type: "tool_call" }>;
 export interface EditLine {
   kind: "add" | "remove" | "same" | "header";
@@ -19,7 +19,7 @@ export interface FileChange {
   added: number;
   removed: number;
   previous?: string;
-  operation?: "create" | "delete" | "move";
+  operation?: "create" | "delete" | "move" | "write";
 }
 interface Step {
   id: string;
@@ -36,6 +36,9 @@ export interface Turn {
 
 const MAX_LINES = 300;
 const MAX_CHARS = 1000;
+// The daemon can cut a tool field in the middle of a line. That suffix
+// belongs to the transport and must not be copied into a code citation.
+const daemonCut = /…\[truncated(?: \d+(?:\.\d+)? (?:B|KB|MB))?\]$/;
 function lineCount(text: string) {
   if (!text) return 0;
   let count = text.endsWith("\n") ? 0 : 1;
@@ -118,8 +121,13 @@ function patch(text: string, id: string, fallback: string) {
     clipped = false;
   let operation: FileChange["operation"];
   let lines: EditLine[] = [];
+  function finishHunk() {
+    if (inHunk && before != null && after != null && (oldRemaining !== 0 || newRemaining !== 0))
+      partial = true;
+  }
   function flush() {
-    if (lines.some((l) => l.kind !== "header") || operation) {
+    finishHunk();
+    if (lines.some((l) => l.kind !== "header") || operation || partial) {
       const change = file(id + "/" + result.length, right || left || fallback, lines, partial);
       change.added = added;
       change.removed = removed;
@@ -187,6 +195,7 @@ function patch(text: string, id: string, fallback: string) {
       continue;
     }
     if (line.startsWith("@@")) {
+      finishHunk();
       const coords = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))?/);
       before = coords ? Number(coords[1]) : undefined;
       after = coords ? Number(coords[3]) : undefined;
@@ -240,25 +249,40 @@ function patch(text: string, id: string, fallback: string) {
 function changes(item: Tool, id: string): FileChange[] {
   const d = item.detail;
   if (item.status !== "completed") return [];
-  if (d.type === "write" && d.content) {
-    return [
-      file(
-        id,
-        d.filePath,
-        split(d.content).map((text, i) => ({ kind: "same", text, line: i + 1 })),
-      ),
-    ];
+  if (d.type === "write") {
+    const content = d.content?.replace(daemonCut, "") ?? "";
+    const incomplete = content !== d.content;
+    const rows = split(content);
+    const written = file(
+      id,
+      d.filePath,
+      rows.map((text, i) => ({
+        kind: "same",
+        text,
+        line: i + 1,
+        truncated: incomplete && i === rows.length - 1 && !content.endsWith("\n"),
+      })),
+      incomplete,
+    );
+    written.operation = "write";
+    return [written];
   }
   if (d.type !== "edit") return [];
   if (d.unifiedDiff) {
-    const files = patch(d.unifiedDiff, id, d.filePath);
+    const files = patch(d.unifiedDiff.replace(daemonCut, "\n...[truncated]"), id, d.filePath);
     if (files.length) return files;
   }
-  const oldText = d.oldString ?? "",
-    newText = d.newString ?? "";
+  const original = d.oldString ?? "",
+    replacement = d.newString ?? "";
+  const oldText = original.replace(daemonCut, ""),
+    newText = replacement.replace(daemonCut, "");
+  const partial = oldText !== original || newText !== replacement;
   const removed = lineCount(oldText),
     added = lineCount(newText);
-  if (!removed && !added) return [];
+  if (!removed && !added)
+    return partial || (d.oldString == null && d.newString == null)
+      ? [file(id, d.filePath, [], true)]
+      : [];
   // Keep examples of both sides even when either half alone exceeds the preview.
   const oldLimit = Math.min(removed, Math.max(MAX_LINES / 2, MAX_LINES - added));
   const lines: EditLine[] = [
@@ -269,7 +293,16 @@ function changes(item: Tool, id: string): FileChange[] {
       .slice(0, MAX_LINES - oldLimit)
       .map((text) => ({ kind: "add" as const, text })),
   ];
-  const change = file(id, d.filePath, lines);
+  if (oldText !== original && removed && removed <= oldLimit && !oldText.endsWith("\n"))
+    lines[removed - 1].truncated = true;
+  if (
+    newText !== replacement &&
+    added &&
+    oldLimit + added <= lines.length &&
+    !newText.endsWith("\n")
+  )
+    lines[oldLimit + added - 1].truncated = true;
+  const change = file(id, d.filePath, lines, partial);
   change.clipped ||= removed + added > MAX_LINES;
   return [{ ...change, removed, added }];
 }
@@ -338,6 +371,56 @@ export function projectHistory(page: Page) {
   return turns.filter((t) => t.prompt || t.steps.length);
 }
 
+export interface ReviewWindow {
+  turns: Turn[];
+  epoch: string;
+  cursor: Page["startCursor"];
+}
+export class InvalidReviewWindow extends Error {}
+
+// Whole-turn pages meet at an exclusive sequence boundary. A retired
+// cursor or changed epoch must never splice two conversation versions.
+export function reviewWindow(page: Page, agentId: string, current?: ReviewWindow): ReviewWindow {
+  if (page.error) throw new Error("暂时无法读取记录");
+  if (
+    page.agentId !== agentId ||
+    page.gap ||
+    page.staleCursor ||
+    (!current && page.direction !== "tail")
+  )
+    throw new InvalidReviewWindow("审阅记录已变更");
+  const cursor = page.hasOlder ? page.startCursor : null;
+  if (page.hasOlder && (!cursor || cursor.epoch !== page.epoch))
+    throw new InvalidReviewWindow("缺少有效的历史位置");
+  if (current) {
+    const boundary = current.cursor;
+    if (
+      !boundary ||
+      page.direction !== "before" ||
+      page.reset ||
+      page.epoch !== current.epoch ||
+      (cursor && cursor.seq >= boundary.seq) ||
+      page.entries.some((entry) => entry.seqStart >= boundary.seq)
+    )
+      throw new InvalidReviewWindow("历史位置已过期");
+  }
+  const turns = projectHistory(page);
+  if (current) {
+    const ids = new Set(current.turns.map((turn) => turn.id));
+    if (turns.some((turn) => ids.has(turn.id))) throw new InvalidReviewWindow("历史轮次重叠");
+    turns.push(...current.turns);
+  }
+  return { turns, epoch: page.epoch, cursor };
+}
+
+export function reviewIndex(turns: Turn[], wanted: string | undefined, inline: boolean) {
+  if (wanted) return turns.findIndex((turn) => turn.id === wanted);
+  if (inline) {
+    for (let i = turns.length - 1; i >= 0; i--) if (turns[i].changes.length) return i;
+  }
+  return turns.length - 1;
+}
+
 export function citation(path: string, line?: EditLine) {
   if (!line) return path;
   const location = line.line != null ? ":" + line.line : "";
@@ -350,6 +433,81 @@ export function citation(path: string, line?: EditLine) {
     line.text +
     (line.truncated ? "…（已截断）" : "")
   );
+}
+
+export interface FileGroup {
+  label: string;
+  title: string;
+  edits: FileChange[];
+  id: string;
+  mark: string;
+}
+
+// Keep each edit as separate evidence. Combining their text would imply a
+// final Git diff, losing intermediate replacements and original line numbers.
+export function groupFiles(changes: FileChange[]): FileGroup[] {
+  const paths = new Map<string, FileGroup>();
+  for (const edit of changes) {
+    const path = edit.label.replace(/\\/g, "/");
+    let group = paths.get(path);
+    if (!group) {
+      group = { label: edit.label, title: path, edits: [], id: edit.id, mark: edit.id };
+      paths.set(path, group);
+    }
+    group.edits.push(edit);
+  }
+  const groups = [...paths.values()];
+  const counts = new Map<string, number>();
+  const parts = groups.map((group) => group.title.split("/"));
+  for (const names of parts) {
+    for (let i = names.length - 1; i >= 0; i--) {
+      const suffix = names.slice(i).join("/");
+      counts.set(suffix, (counts.get(suffix) ?? 0) + 1);
+    }
+  }
+  groups.forEach((group, index) => {
+    const names = parts[index];
+    for (let i = names.length - 1; i >= 0; i--) {
+      const suffix = names.slice(i).join("/");
+      if (counts.get(suffix) === 1) {
+        group.title = suffix;
+        break;
+      }
+    }
+    // Single-edit files retain their existing persisted progress. A new
+    // edit of an already reviewed path must make the group unread again.
+    if (group.edits.length > 1) group.mark = JSON.stringify(group.edits.map((edit) => edit.id));
+  });
+  return groups;
+}
+
+export function selectedEdit(file: FileChange, picked: Set<string>) {
+  return picked.has(file.id) || [...picked].some((key) => key.startsWith(file.id + ":"));
+}
+
+export function quoteSelection(
+  groups: FileGroup[],
+  picked: Set<string>,
+  defaultFile: FileChange | undefined,
+  previousTurns: number,
+) {
+  const quotes: string[] = [];
+  if (!picked.size && defaultFile) quotes.push(defaultFile.label);
+  for (const group of groups) {
+    if (group.edits.some((file) => picked.has(file.id))) quotes.push(group.label);
+    group.edits.forEach((file, index) => {
+      let first = true;
+      file.lines.forEach((line, i) => {
+        if (!picked.has(file.id + ":" + i) || line.kind === "header") return;
+        if (first && group.edits.length > 1)
+          quotes.push("第 " + (index + 1) + " 次编辑（共 " + group.edits.length + " 次）");
+        first = false;
+        quotes.push(citation(file.label, line));
+      });
+    });
+  }
+  if (quotes.length && previousTurns > 0) quotes.unshift("历史改动（" + previousTurns + " 轮前）");
+  return quotes.join("\n");
 }
 
 // Pair equal blocks by position. For uneven blocks require the same

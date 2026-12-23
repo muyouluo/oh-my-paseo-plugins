@@ -13,8 +13,8 @@
       "id": "t3code",
       "name": "T3 Code",
       "path": "themes/t3code",
-      "summary": "Choose T3 Code in Settings → Sidebar. Group projects across hosts, filter running or pending sessions, archive on hover and review edits inline. Includes themes and a workspace naming hook.",
-      "summaryZh": "在「设置 → 侧边栏」选择 T3 Code。跨主机合并同名项目，快速查看运行中和待处理会话。支持自定义项目图标、悬停归档、切换时保留列表位置和对话内审阅。含深浅主题和主机端工作区命名钩子。",
+      "summary": "Turn on the sidebar in plugin settings. Merge projects across hosts, filter sessions and review edits by turn. Includes dark and light themes and a workspace naming hook. Chinese interface.",
+      "summaryZh": "在插件设置中开启侧栏。跨主机合并同名项目，筛选运行中和待处理会话，悬停即可归档。按轮审阅代码并选行引用。含深浅主题和工作区命名钩子。",
       "preview": "dark.png"
     },
     {

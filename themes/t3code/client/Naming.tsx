@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   getPaseoClient,
+  useHosts,
   useWorkspace,
   useNewWorkspace,
   useProjects,
@@ -11,12 +12,13 @@ import {
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { titleKey } from "../shared/naming";
 import { row, flex, type Theme } from "./Changes";
+import { ProjectScope, sourceName } from "./scope";
+import { fieldOutline } from "./web";
 
 function problem(error: unknown) {
   return error instanceof Error ? error.message : "未能保存名称，请重试";
 }
 
-import { ProjectScope } from "./scope";
 export function WorkspaceName({
   visible,
   ...props
@@ -35,53 +37,82 @@ export function WorkspaceName({
 }
 function Field({ theme, layout }: PluginNewWorkspaceItemProps) {
   const setup = useNewWorkspace();
+  const connection = useHosts().find((h) => h.serverId === setup.host.id);
+  const online = !connection || connection.status === "online";
   const c = theme.colors;
-  const value = setup.metadata[titleKey];
+  const raw = setup.metadata[titleKey];
+  const value = typeof raw === "string" ? raw : "";
+  const compact = layout.compact;
+  const [nameWidth, resize] = useState(190);
+  const [focused, focus] = useState(false);
   const toast = useToast();
+  const update = (text: string) => {
+    void setup.setMetadata({ [titleKey]: text || null }).catch((e) => toast.error(problem(e)));
+  };
   return (
     <View
-      style={[
-        row,
-        {
-          minWidth: layout.compact ? 160 : 190,
-          width: layout.compact ? "100%" : 214,
-          paddingHorizontal: 10,
-          borderRadius: 9,
-          borderWidth: 1,
-          borderColor: c.border,
-          backgroundColor: c.surface1,
-        },
-      ]}
+      onLayout={(e) => resize(e.nativeEvent.layout.width)}
+      style={{
+        width: compact ? "100%" : "28%",
+        maxWidth: compact ? "100%" : 190,
+        minWidth: compact ? 0 : 80,
+        flexShrink: compact ? 0 : 1.5,
+        paddingHorizontal: compact ? 11 : 7,
+        minHeight: compact ? 56 : 32,
+        justifyContent: "center",
+        gap: 2,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: focused ? c.accent : "transparent",
+        backgroundColor: compact ? c.surface1 : "transparent",
+      }}
     >
-      <Icon size={15} name="PencilLine" color={c.foregroundMuted} />
-      <View style={[flex, layout.compact && { paddingVertical: 8, gap: 2 }]}>
-        {layout.compact ? (
-          <Text style={{ fontSize: theme.fontSize?.sm ?? 12, color: c.foregroundMuted }}>
-            工作区名称
-          </Text>
-        ) : null}
+      {compact ? (
+        <Text style={{ fontSize: theme.fontSize?.sm ?? 12, color: c.foregroundMuted }}>
+          工作区名称
+        </Text>
+      ) : null}
+      <View style={[row, { gap: compact ? 6 : 4 }]}>
+        <Icon size={16} name="PencilLine" color={c.foregroundMuted} />
         <TextInput
           testID="t3-new-name"
+          onFocus={() => focus(true)}
+          onBlur={() => focus(false)}
+          editable={online}
           accessibilityLabel="工作区名称"
           style={[
+            fieldOutline,
+            flex,
             {
               padding: 0,
-              minHeight: layout.compact ? 22 : layout.platform === "web" ? 34 : 44,
+              minHeight: compact ? 22 : 30,
               color: c.foreground,
               fontSize: theme.fontSize?.base ?? 14,
             },
           ]}
           maxLength={128}
-          placeholder={layout.compact ? "留空自动生成" : "工作区名称（可选）"}
+          placeholder={
+            compact
+              ? "自动生成"
+              : nameWidth < (theme.fontSize?.base ?? 14) * 8 + 45
+                ? "工作区名"
+                : "工作区名称（可选）"
+          }
           placeholderTextColor={c.foregroundMuted}
           returnKeyType="done"
-          value={typeof value === "string" ? value : ""}
-          onChangeText={(text) => {
-            void setup
-              .setMetadata({ [titleKey]: text || null })
-              .catch((e) => toast.error(problem(e)));
-          }}
+          value={value}
+          onChangeText={update}
         />
+        {value && online ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="清空并恢复自动命名"
+            hitSlop={10}
+            onPress={() => update("")}
+          >
+            <Icon name="CircleX" size={16} color={c.foregroundMuted} />
+          </Pressable>
+        ) : null}
       </View>
     </View>
   );
@@ -104,19 +135,21 @@ export function Rename({
     project: w.projectDisplayName,
   }));
   const [initial] = useState(() => workspace?.title ?? null);
-  const [text, set] = useState(() => workspace?.title || workspace?.name || "");
+  const [text, set] = useState(() => workspace?.title ?? "");
+  const host = sourceName(useHosts(), target.hostId);
   const [busy, working] = useState(false);
+  const [focused, focus] = useState(false);
   const saving = useRef(false);
   const [error, fail] = useState("");
   const toast = useToast();
   const c = theme.colors;
   const sm = theme.fontSize?.sm ?? 12;
   const base = theme.fontSize?.base ?? 14;
-  const changed = workspace && workspace.title !== initial;
-  const blocked = !online || !workspace || busy || !!changed;
+  const changed = workspace && (workspace.title ?? null) !== initial;
+  const title = text.trim() || null;
+  const blocked = !online || !workspace || busy || !!changed || title === initial;
   async function apply() {
     if (blocked || saving.current) return;
-    const title = text.trim() || null;
     saving.current = true;
     working(true);
     fail("");
@@ -157,7 +190,7 @@ export function Rename({
           numberOfLines={1}
           style={[flex, { fontSize: sm, textAlign: "right", color: c.foregroundMuted }]}
         >
-          {workspace?.project}
+          {[host, workspace?.project].filter(Boolean).join(" · ")}
         </Text>
       </View>
       <TextInput
@@ -165,6 +198,8 @@ export function Rename({
         testID="t3-edit-name"
         accessibilityLabel="工作区名称"
         autoFocus
+        onFocus={() => focus(true)}
+        onBlur={() => focus(false)}
         selectTextOnFocus
         maxLength={128}
         editable={!busy}
@@ -174,18 +209,21 @@ export function Rename({
         }}
         returnKeyType="done"
         onSubmitEditing={() => void apply()}
-        placeholder="使用自动名称"
+        placeholder={initial ? "恢复自动名称" : workspace?.name || "自动名称"}
         placeholderTextColor={c.foregroundMuted}
-        style={{
-          fontSize: base,
-          color: c.foreground,
-          borderRadius: 8,
-          paddingHorizontal: 10,
-          minHeight: 44,
-          borderWidth: 1,
-          borderColor: c.accent,
-          backgroundColor: c.surface0,
-        }}
+        style={[
+          fieldOutline,
+          {
+            fontSize: base,
+            color: c.foreground,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: focused ? c.accent : "transparent",
+            paddingHorizontal: 10,
+            minHeight: 44,
+            backgroundColor: c.surface0,
+          },
+        ]}
       />
       {message ? (
         <Text accessibilityRole="alert" style={{ fontSize: sm, color: c.statusDanger }}>
@@ -194,7 +232,7 @@ export function Rename({
       ) : null}
       <View style={[row, { gap: 4 }]}>
         <Text numberOfLines={2} style={[flex, { fontSize: sm, color: c.foregroundMuted }]}>
-          {text.trim() ? "仅修改显示名称" : "留空恢复自动名称"}
+          {title ? "仅修改显示名称" : initial ? "留空恢复自动名称" : "当前使用自动名称"}
         </Text>
         <Pressable
           disabled={busy}

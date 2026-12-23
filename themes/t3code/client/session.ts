@@ -33,7 +33,9 @@ export function appendQuote(prompt: string, quote: string): Insertion {
 // whole draft back to an earlier snapshot.
 export function undoQuote(prompt: string, insertion: Insertion) {
   const { offset, text } = insertion;
-  return prompt.startsWith(text, offset)
-    ? prompt.slice(0, offset) + prompt.slice(offset + text.length)
-    : null;
+  if (!prompt.startsWith(text, offset)) return null;
+  const prefix = prompt.slice(0, offset);
+  const suffix = prompt.slice(offset + text.length);
+  const join = prefix && suffix && !prefix.endsWith("\n") && !suffix.startsWith("\n");
+  return prefix + (join ? "\n" : "") + suffix;
 }

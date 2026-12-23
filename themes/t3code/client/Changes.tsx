@@ -1,9 +1,17 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Pressable, Text, View, Platform } from "react-native";
 import { useComposers, type PluginAgentPanelProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { citation, partner, type FileChange, type EditLine, type Turn } from "./history";
+import {
+  quoteSelection,
+  partner,
+  type FileGroup,
+  type FileChange,
+  type EditLine,
+  type Turn,
+} from "./history";
+import { accentInk } from "./palettes";
 import { appendQuote, undoQuote, type Insertion } from "./session";
 
 export type Theme = PluginAgentPanelProps["theme"];
@@ -22,7 +30,10 @@ export function Stats({ files, theme }: { files: FileChange[]; theme: Theme }) {
   if (!plus && !minus && !partial) return null;
   const style = { fontSize: theme.fontSize?.sm ?? 12, fontFamily: mono };
   return (
-    <View style={row}>
+    <View
+      style={row}
+      accessibilityLabel={`编辑累计，增加 ${plus} 行，删除 ${minus} 行${partial ? "，记录不完整" : ""}`}
+    >
       {partial ? (
         <Text style={{ color: theme.colors.statusWarning, fontSize: style.fontSize }}>部分</Text>
       ) : null}
@@ -60,7 +71,7 @@ export function useSelection(target: DraftTarget, turn: Turn) {
       return next;
     });
   }
-  return { picked, toggle, clear: () => cache.setQueryData(key, empty) };
+  return { turnId: turn.id, picked, toggle, clear: () => cache.setQueryData(key, empty) };
 }
 type Selection = ReturnType<typeof useSelection>;
 
@@ -71,28 +82,33 @@ export interface DraftTarget {
   compact: boolean;
   close?: () => void;
   inline?: boolean;
+  readOnly?: boolean;
+  previousTurns?: number;
+  tight?: boolean;
+  short?: boolean;
 }
 
 export function DraftActions({
   target,
-  files,
+  groups,
   selection,
   defaultFile,
   preview,
 }: {
   target: DraftTarget;
-  files: FileChange[];
+  groups: FileGroup[];
   selection: Selection;
   defaultFile?: FileChange;
   preview?: boolean;
 }) {
-  const { agentId, hostId, theme, compact, close } = target;
+  const { agentId, hostId, theme, compact, close, tight } = target;
   const { picked, clear } = selection;
   const toast = useToast();
+  const insertedAt = useRef(0);
   const [composer] = useComposers({ agentId });
   const cache = useQueryClient();
   const key = ["t3code", "last-quote", hostId, agentId];
-  const { data: last } = useQuery<Insertion | null>({
+  const { data: last } = useQuery<(Insertion & { turnId: string }) | null>({
     queryKey: key,
     queryFn: () => null,
     enabled: false,
@@ -101,33 +117,44 @@ export function DraftActions({
   const c = theme.colors;
   const size = theme.fontSize?.sm ?? 12;
   const height = compact ? 44 : 36;
-  const canUndo = !!(last && composer?.prompt.startsWith(last.text, last.offset));
+  if (target.readOnly) return null;
+  const canUndo = !!(
+    last &&
+    last.turnId === selection.turnId &&
+    composer?.prompt.startsWith(last.text, last.offset)
+  );
   const count = picked.size;
   function undo() {
-    if (!composer || !last) return;
+    if (!composer || !last || !canUndo) return;
     const restored = undoQuote(composer.prompt, last);
     if (restored === null) return;
-    composer.setPrompt(restored);
+    try {
+      composer.setPrompt(restored);
+    } catch {
+      toast.error("未能撤销引用，请检查原会话草稿");
+      return;
+    }
+    insertedAt.current = 0;
     cache.setQueryData(key, null);
   }
   function insert() {
+    if (Date.now() - insertedAt.current < 400) return;
     if (!composer) {
       toast.error("请打开原会话后重试");
       return;
     }
-    const quotes: string[] = [];
-    for (const file of files) {
-      if (picked.has(file.id)) quotes.push(file.label);
-      file.lines.forEach((line, i) => {
-        if (picked.has(file.id + ":" + i)) quotes.push(citation(file.label, line));
-      });
-    }
-    if (!count && defaultFile) quotes.push(defaultFile.label);
-    if (!quotes.length) return;
-    const addition = appendQuote(composer.prompt, quotes.join("\n"));
+    const quotes = quoteSelection(groups, picked, defaultFile, target.previousTurns ?? 0);
+    if (!quotes) return;
+    const addition = appendQuote(composer.prompt, quotes);
     const next = composer.prompt + addition.text;
-    composer.setPrompt(next);
-    cache.setQueryData(key, addition);
+    try {
+      composer.setPrompt(next);
+    } catch {
+      toast.error("无法追加到原会话草稿，已保留选择");
+      return;
+    }
+    insertedAt.current = Date.now();
+    cache.setQueryData(key, { ...addition, turnId: selection.turnId });
     clear();
     if (compact) close?.();
     void composer
@@ -158,7 +185,7 @@ export function DraftActions({
   }
   if (count === 1) {
     const [key] = picked;
-    const file = files.find((f) => key.startsWith(f.id + ":"));
+    const file = groups.flatMap((group) => group.edits).find((f) => key.startsWith(f.id + ":"));
     const index = Number(key.split(":").pop());
     const line = file?.lines[index];
     if (line) {
@@ -177,8 +204,16 @@ export function DraftActions({
       }
     }
   }
+  // Never truncate the action verb. A long line number already appears in
+  // the selection and is always included in the accessible button label.
+  const buttonLabel = tight && (size > 16 || label.length > 10) ? label.split(" · ")[0] : label;
   return (
-    <View style={[row, { gap: compact ? 9 : 13, minHeight: height, flexShrink: 1 }]}>
+    <View
+      style={[
+        row,
+        { gap: tight ? 3 : compact ? 9 : 13, minHeight: height, flexShrink: 0, marginLeft: "auto" },
+      ]}
+    >
       {(pair || quick) && !compact ? (
         <Pressable
           accessibilityRole="button"
@@ -263,6 +298,7 @@ export function DraftActions({
         <Pressable
           testID="t3-quote"
           accessibilityRole="button"
+          accessibilityLabel={label}
           onPress={insert}
           style={{ minHeight: height, justifyContent: "center", flexShrink: 1 }}
         >
@@ -271,24 +307,26 @@ export function DraftActions({
               row,
               {
                 borderRadius: 7,
-                paddingHorizontal: count ? 10 : 0,
+                paddingHorizontal: count ? (tight ? 7 : 10) : 0,
                 paddingVertical: 6,
                 gap: 5,
                 backgroundColor: count ? c.accent : "transparent",
               },
             ]}
           >
-            <Icon name="Quote" size={14} color={count ? c.accentForeground : c.accent} />
+            {!(tight && count) ? (
+              <Icon name="Quote" size={14} color={count ? c.accentForeground : c.accent} />
+            ) : null}
             <Text
               numberOfLines={1}
               style={{
                 fontSize: size,
-                color: count ? c.accentForeground : c.accent,
+                color: count ? c.accentForeground : accentInk(c),
                 fontWeight: "600",
                 flexShrink: 1,
               }}
             >
-              {label}
+              {buttonLabel}
             </Text>
           </View>
         </Pressable>
@@ -357,7 +395,7 @@ function CodeRow({
         i % 2 ? (
           <Text
             key={i}
-            style={{ color: c.accent, fontFamily: mono, fontSize: size, fontWeight: "600" }}
+            style={{ color: accentInk(c), fontFamily: mono, fontSize: size, fontWeight: "600" }}
           >
             {token}
           </Text>
@@ -378,9 +416,10 @@ function CodeRow({
         row,
         {
           minHeight: compact && !disabled ? 44 : header ? 25 : 32,
-          paddingVertical: 5,
-          paddingRight: 9,
-          paddingLeft: 7,
+          paddingVertical: compact ? 4 : 5,
+          paddingRight: compact ? 6 : 9,
+          paddingLeft: compact ? 5 : 7,
+          gap: compact ? 5 : 8,
           borderLeftWidth: 3,
           borderLeftColor: chosen ? c.accent : "transparent",
           backgroundColor: pressed ? c.surface2 : header ? c.surface1 : c.surface0,
@@ -401,11 +440,16 @@ function CodeRow({
         />
       ) : null}
       {!header ? (
-        <View style={[row, { minWidth: 43, gap: 6, justifyContent: "flex-end" }]}>
+        <View
+          style={[
+            row,
+            { minWidth: compact ? 36 : 43, gap: compact ? 4 : 6, justifyContent: "flex-end" },
+          ]}
+        >
           <Text
             style={{
               fontFamily: mono,
-              color: chosen ? c.accent : c.foregroundMuted,
+              color: chosen ? accentInk(c) : c.foregroundMuted,
               fontSize: size,
             }}
           >
@@ -424,7 +468,7 @@ function CodeRow({
             color: header ? c.foregroundMuted : c.foreground,
             fontFamily: mono,
             fontSize: size,
-            lineHeight: size + 6,
+            lineHeight: size + (compact ? 5 : 6),
           },
         ]}
       >
@@ -507,24 +551,34 @@ export function Lines({
             ? "文件已重命名"
             : file.operation === "delete"
               ? "文件已删除"
-              : "新增文件"}{" "}
+              : file.operation === "write"
+                ? file.incomplete
+                  ? "已写入文件"
+                  : "已写入空文件"
+                : file.operation === "create"
+                  ? "新增文件"
+                  : "编辑记录"}{" "}
           · 无可预览的代码
         </Text>
       ) : null}
-      {visible.map(({ line, i }) => {
+      {visible.map(({ line, i }, n) => {
         const key = file.id + ":" + i;
         const other = file.lines[partner(file.lines, i)];
         return (
-          <CodeRow
-            key={key}
-            line={line}
-            compare={other?.text}
-            theme={theme}
-            compact={compact}
-            preview={preview}
-            chosen={selection.picked.has(key)}
-            toggle={() => selection.toggle(key)}
-          />
+          <View key={key}>
+            {preview && n > 0 && visible[n - 1].i + 1 < i ? (
+              <Text style={{ color: c.foregroundMuted, fontSize: size, paddingLeft: 12 }}>…</Text>
+            ) : null}
+            <CodeRow
+              line={line}
+              compare={other?.text}
+              theme={theme}
+              compact={compact}
+              preview={preview}
+              chosen={selection.picked.has(key)}
+              toggle={() => selection.toggle(key)}
+            />
+          </View>
         );
       })}
       {!preview && indexed.length > limit ? (
@@ -533,45 +587,138 @@ export function Lines({
           onPress={() => more(limit + 32)}
           style={{ padding: 12 }}
         >
-          <Text style={{ fontSize: size, color: c.accent }}>
+          <Text style={{ fontSize: size, color: accentInk(c) }}>
             继续展开 · 还剩 {indexed.length - limit} 行
           </Text>
         </Pressable>
       ) : null}
       {file.clipped && !selectedOnly ? (
         <Text style={{ color: c.foregroundMuted, fontSize: size, padding: 8 }}>
-          {file.incomplete
-            ? "上游记录不完整，只统计已收到的内容"
-            : "预览已截断，统计包含未展示的行"}
+          {file.incomplete ? "仅显示部分改动，统计可能不完整" : "预览已截断，统计包含未展示的行"}
         </Text>
       ) : null}
     </View>
   );
 }
 
+export function Edits({
+  group,
+  target,
+  selection,
+}: {
+  group: FileGroup;
+  target: DraftTarget;
+  selection: Selection;
+}) {
+  const [limit, show] = useState(3);
+  const { theme, compact } = target;
+  const c = theme.colors;
+  const sm = theme.fontSize?.sm ?? 12;
+  if (group.edits.length === 1)
+    return <Lines file={group.edits[0]} target={target} selection={selection} flat />;
+  return (
+    <View>
+      {group.edits.slice(0, limit).map((edit, index) => (
+        <View key={edit.id}>
+          <View style={[row, { padding: 10, backgroundColor: c.surface1 }]}>
+            <Text style={[flex, { color: c.foregroundMuted, fontSize: sm }]}>
+              第 {index + 1} / {group.edits.length} 次编辑
+            </Text>
+            <Stats files={[edit]} theme={theme} />
+          </View>
+          <Lines file={edit} target={target} selection={selection} flat />
+        </View>
+      ))}
+      {limit < group.edits.length ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => show(limit + 3)}
+          style={{ minHeight: compact ? 44 : 38, paddingHorizontal: 12, justifyContent: "center" }}
+        >
+          <Text style={{ color: accentInk(c), fontSize: sm }}>
+            继续查看其余 {group.edits.length - limit} 次编辑
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+export function ReadAction({
+  target,
+  read,
+  toggle,
+  collapse,
+  single = false,
+}: {
+  target: DraftTarget;
+  read: boolean;
+  toggle: () => Promise<boolean>;
+  collapse?: () => void;
+  single?: boolean;
+}) {
+  const [saving, setSaving] = useState(false);
+  const { theme, compact } = target;
+  const c = theme.colors;
+  if (target.readOnly) return null;
+  async function save() {
+    if (saving) return;
+    setSaving(true);
+    try {
+      if (await toggle()) collapse?.();
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <Pressable
+      accessibilityRole="button"
+      testID={single ? "t3-read" : undefined}
+      disabled={saving}
+      onPress={save}
+      style={[row, { minHeight: compact ? 44 : 36, gap: 5, flexShrink: 0 }]}
+    >
+      <Icon
+        name={read ? "CircleCheck" : "Check"}
+        size={15}
+        color={read ? c.statusSuccess : c.foregroundMuted}
+      />
+      <Text
+        style={{
+          color: read ? c.statusSuccess : c.foregroundMuted,
+          fontSize: theme.fontSize?.sm ?? 12,
+          flexShrink: 0,
+        }}
+      >
+        {saving ? "保存中…" : read ? "撤销已阅" : "标为已阅"}
+      </Text>
+    </Pressable>
+  );
+}
+
 export function Change({
-  file,
+  group,
   target,
   selection,
   read,
   toggle,
   first,
 }: {
-  file: FileChange;
+  group: FileGroup;
   target: DraftTarget;
   selection: Selection;
   read: boolean;
-  toggle: () => void;
+  toggle: () => Promise<boolean>;
   first: boolean;
 }) {
-  const selectedCount = [...selection.picked].filter(
-    (id) => id === file.id || id.startsWith(file.id + ":"),
+  const selectedCount = [...selection.picked].filter((id) =>
+    group.edits.some((edit) => id === edit.id || id.startsWith(edit.id + ":")),
   ).length;
-  const [expanded, expand] = useState(first || selectedCount > 0);
+  const [expanded, expand] = useState((first && !read) || selectedCount > 0);
   const { theme, compact } = target;
   const c = theme.colors;
   const size = theme.fontSize?.sm ?? 12;
-  const selected = selection.picked.has(file.id);
+  const selected = selection.picked.has(group.id);
   return (
     <View style={{ borderWidth: 1, borderColor: c.border, borderRadius: 10, overflow: "hidden" }}>
       <Pressable
@@ -588,32 +735,29 @@ export function Change({
         />
         <Text
           numberOfLines={1}
+          ellipsizeMode="middle"
           style={[
             flex,
             { color: c.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600" },
           ]}
         >
-          {basename(file.label)}
+          {group.title}
         </Text>
         {selectedCount > 0 ? (
-          <Text style={{ fontSize: size, color: c.accent, fontWeight: "500" }}>
+          <Text style={{ fontSize: size, color: accentInk(c), fontWeight: "500" }}>
             已选 {selectedCount} 项
           </Text>
         ) : null}
-        <Stats files={[file]} theme={theme} />
+        {!target.tight || !selectedCount ? <Stats files={group.edits} theme={theme} /> : null}
       </Pressable>
       {expanded ? (
         <View>
-          {file.label !== basename(file.label) ? (
-            <Text
-              numberOfLines={1}
-              ellipsizeMode="middle"
-              style={{ padding: 9, fontSize: size, color: c.foregroundMuted }}
-            >
-              {file.label}
+          {group.label !== group.title || (target.tight && group.title.length > 14) ? (
+            <Text selectable style={{ padding: 9, fontSize: size, color: c.foregroundMuted }}>
+              {group.label}
             </Text>
           ) : null}
-          <Lines file={file} target={target} selection={selection} />
+          <Edits group={group} target={target} selection={selection} />
           <View
             style={[
               row,
@@ -622,6 +766,8 @@ export function Change({
                 borderColor: c.border,
                 paddingHorizontal: 12,
                 justifyContent: "space-between",
+                flexWrap: "wrap",
+                rowGap: 0,
               },
             ]}
           >
@@ -629,27 +775,15 @@ export function Change({
               accessibilityRole="checkbox"
               aria-checked={selected}
               accessibilityState={{ checked: selected }}
-              onPress={() => selection.toggle(file.id)}
+              onPress={() => selection.toggle(group.id)}
               style={[row, { minHeight: compact ? 44 : 38 }]}
             >
               <Icon name={selected ? "Check" : "Plus"} color={c.accent} size={14} />
-              <Text style={{ fontSize: size, color: c.accent }}>
+              <Text style={{ fontSize: size, color: accentInk(c) }}>
                 {selected ? "已选文件" : "选择文件"}
               </Text>
             </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                toggle();
-                expand(read);
-              }}
-              style={[row, { minHeight: compact ? 44 : 38 }]}
-            >
-              <Icon name="Check" color={c.foregroundMuted} size={14} />
-              <Text style={{ fontSize: size, color: c.foregroundMuted }}>
-                {read ? "撤销已阅" : "标为已阅"}
-              </Text>
-            </Pressable>
+            <ReadAction target={target} read={read} toggle={toggle} collapse={() => expand(read)} />
           </View>
         </View>
       ) : null}

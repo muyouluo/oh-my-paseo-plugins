@@ -43,7 +43,8 @@ export type Origin = Extra & {
   rank: number;
 };
 type Section = { key: string; label: string; members: Origin[]; rank: number; pinned: boolean };
-const compare = (a: string, b: string) => a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0);
+export const compareLabels = (a: string, b: string) =>
+  a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0);
 
 function labels(members: readonly Origin[]) {
   const parts = members.map((m) => m.path.split(/[\\/]+/).filter(Boolean));
@@ -83,7 +84,7 @@ export function projectRows(
     };
     section.members.push(project);
     section.rank = Math.min(section.rank, project.rank);
-    section.pinned ||= project.pinned;
+    section.pinned ||= project.visible && project.pinned;
     sections.set(key, section);
   }
   const rows: Entry[] = [];
@@ -91,20 +92,26 @@ export function projectRows(
     (a, b) =>
       Number(b.pinned) - Number(a.pinned) ||
       (order === "created" ? a.rank - b.rank : 0) ||
-      compare(a.label, b.label) ||
-      compare(a.key, b.key),
+      compareLabels(a.label, b.label) ||
+      compareLabels(a.key, b.key),
   )) {
     const { key, label, members } = section;
     members.sort(
-      (a, b) => compare(a.host, b.host) || compare(a.path, b.path) || compare(a.ref.key, b.ref.key),
+      (a, b) =>
+        compareLabels(a.host, b.host) ||
+        compareLabels(a.path, b.path) ||
+        compareLabels(a.ref.key, b.ref.key),
     );
+    // The default icon stays tied to the same origin through a pin or filter.
+    const representative = members[0].ref;
+    if (section.pinned) members.sort((a, b) => Number(b.pinned) - Number(a.pinned));
     const merged = members.length > 1;
     const first = members.find((m) => m.visible);
     if (!first) continue;
     const expanded = !collapsed.has(key);
     rows.push({
       kind: "project",
-      ref: members[0].ref,
+      ref: representative,
       pinned: section.pinned,
       expanded,
       merged,

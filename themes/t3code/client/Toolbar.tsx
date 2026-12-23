@@ -1,5 +1,7 @@
-import { hint } from "./web";
-import { useState } from "react";
+import { sidebarColors } from "./palettes";
+import { fieldOutline, hint } from "./web";
+import { useRef, useState } from "react";
+import { DesktopMenu, type Anchor } from "./DesktopMenu";
 import { View, Text, Pressable } from "react-native";
 import { useSettings, type PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { Icon, TextInput, Modal, useToast } from "@getpaseo/plugin/client/ui";
@@ -15,6 +17,7 @@ type Props = {
   term: string;
   filter: Filter;
   counts: number[];
+  retainedCount: number;
   hostId: string | null;
   hosts: Host[];
   onSearch: (v: string) => void;
@@ -27,17 +30,20 @@ export function Toolbar({
   term,
   filter,
   counts,
+  retainedCount,
   hosts,
   hostId,
   onSearch,
   onFilter,
   onHost,
 }: Props) {
-  const [options, showOptions] = useState(false);
+  const [options, showOptions] = useState<Anchor | null>(null);
+  const button = useRef<View>(null);
   const [focused, focus] = useState(false);
   const state = useSettings(preferences);
   const toast = useToast();
   const { colors: c, fontSize } = view.theme;
+  const ink = sidebarColors(c);
   const touch = view.layout.compact || view.layout.platform !== "web";
   const size = fontSize?.base ?? 14;
   const sm = fontSize?.sm ?? 12;
@@ -46,6 +52,12 @@ export function Toolbar({
   const [width, setWidth] = useState(300);
   const compactNumbers = width < size * 18;
   const tabFont = Math.min(Math.max(12, size - 1), Math.max(12, Math.floor((width - 22) / 15)));
+  function openOptions() {
+    if (touch) return showOptions({ x: 0, y: 0 });
+    button.current?.measureInWindow((x, y, w, h) =>
+      showOptions({ x: x + w, y: y + h + 5, alignEnd: true }),
+    );
+  }
   async function setOrder(projectOrder: "created" | "name") {
     if (state.status !== "ready" || state.saving) return;
     if (
@@ -56,7 +68,7 @@ export function Toolbar({
       void state.reload();
       return;
     }
-    showOptions(false);
+    showOptions(null);
   }
   function choice(
     key: string,
@@ -69,17 +81,26 @@ export function Toolbar({
     return (
       <Pressable
         key={key}
-        accessibilityRole="button"
-        accessibilityState={{ selected }}
+        accessibilityRole="radio"
+        aria-checked={selected}
+        accessibilityState={{ checked: selected }}
         onPress={choose}
-        style={({ pressed }) => [
+        style={({
+          pressed,
+          hovered,
+          focused,
+        }: {
+          pressed: boolean;
+          hovered?: boolean;
+          focused?: boolean;
+        }) => [
           line,
           {
-            minHeight: 44,
+            minHeight: touch ? 46 : 34,
             gap: 10,
             paddingHorizontal: 10,
             borderRadius: 8,
-            backgroundColor: pressed ? c.surface2 : "transparent",
+            backgroundColor: pressed || hovered || focused ? c.surface2 : "transparent",
           },
         ]}
       >
@@ -102,6 +123,54 @@ export function Toolbar({
     paddingHorizontal: 10,
     paddingVertical: 5,
   };
+  const choices = options ? (
+    <>
+      <View accessibilityRole="radiogroup" accessibilityLabel="项目排序">
+        <Text style={heading}>项目排序 · 置顶优先</Text>
+        {sortOptions.map((option) =>
+          choice(
+            option.value,
+            option.label,
+            (state.status === "ready" ? state.values.projectOrder : "created") === option.value,
+            () => void setOrder(option.value),
+            option.value === "name" ? "ArrowDownAZ" : "Clock",
+          ),
+        )}
+      </View>
+      {hosts.length > 1 ? (
+        <View
+          accessibilityRole="radiogroup"
+          accessibilityLabel="主机"
+          style={{ paddingTop: 6, marginTop: 6, borderTopWidth: 1, borderColor: c.border }}
+        >
+          <Text style={heading}>主机</Text>
+          {choice(
+            "all",
+            "全部主机",
+            !hostId,
+            () => {
+              onHost(null);
+              showOptions(null);
+            },
+            "Layers",
+          )}
+          {hosts.map((h) =>
+            choice(
+              h.id,
+              h.label,
+              h.id === hostId,
+              () => {
+                onHost(h.id);
+                showOptions(null);
+              },
+              "Server",
+              h.online ? undefined : "离线",
+            ),
+          )}
+        </View>
+      ) : null}
+    </>
+  ) : null;
   return (
     <View
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
@@ -116,10 +185,10 @@ export function Toolbar({
               height: h,
               paddingLeft: 10,
               gap: 7,
-              backgroundColor: c.surface1,
+              backgroundColor: ink.field,
               borderRadius: 10,
               borderWidth: 1,
-              borderColor: focused ? c.accent : c.border,
+              borderColor: focused ? c.accent : ink.fieldBorder,
             },
           ]}
         >
@@ -134,7 +203,7 @@ export function Toolbar({
             onBlur={() => focus(false)}
             autoCorrect={false}
             autoCapitalize="none"
-            style={[flex, { fontSize: size, padding: 0, color: c.foreground }]}
+            style={[flex, fieldOutline, { fontSize: size, padding: 0, color: c.foreground }]}
           />
           {term ? (
             <Pressable
@@ -147,33 +216,42 @@ export function Toolbar({
             </Pressable>
           ) : null}
         </View>
-        <Pressable
-          ref={hint("筛选主机和排序")}
-          testID="t3-filters"
-          accessibilityRole="button"
-          accessibilityLabel="筛选主机和排序"
-          onPress={() => showOptions(true)}
-          style={({ pressed }) => [
-            line,
-            {
-              backgroundColor: pressed || host ? c.surface2 : "transparent",
-              borderRadius: 9,
-              height: h,
-              width: touch ? 44 : 28,
-              justifyContent: "center",
-            },
-          ]}
-        >
-          <Icon name="SlidersHorizontal" size={17} color={host ? c.accent : c.foregroundMuted} />
-        </Pressable>
+        <View ref={button}>
+          <Pressable
+            ref={hint("筛选主机和排序")}
+            testID="t3-filters"
+            accessibilityRole="button"
+            accessibilityLabel="筛选主机和排序"
+            aria-expanded={!!options}
+            accessibilityState={{ expanded: !!options }}
+            onPress={openOptions}
+            style={({ pressed }) => [
+              line,
+              {
+                backgroundColor: pressed || host || options ? c.surface2 : "transparent",
+                borderRadius: 9,
+                height: h,
+                width: touch ? 44 : 28,
+                justifyContent: "center",
+              },
+            ]}
+          >
+            <Icon name="SlidersHorizontal" size={17} color={host ? c.accent : c.foregroundMuted} />
+          </Pressable>
+        </View>
       </View>
       <View
         accessibilityRole="tablist"
-        style={[line, { backgroundColor: c.surface1, borderRadius: 10, padding: 3, gap: 2 }]}
+        style={[line, { backgroundColor: ink.field, borderRadius: 10, padding: 3, gap: 2 }]}
       >
         {filters.map((label, i) => {
           const selected = filter === label;
           const count = counts[i] ?? 0;
+          const refresh = selected && retainedCount > 0;
+          const description =
+            label +
+            (i ? " " + count : "") +
+            (refresh ? "，已处理 " + retainedCount + " 条，再次点击移出已处理项" : "");
           const number = count > 99 ? "99+" : String(count);
           return (
             <Pressable
@@ -181,7 +259,8 @@ export function Toolbar({
               accessibilityRole="tab"
               aria-selected={selected}
               accessibilityState={{ selected }}
-              accessibilityLabel={label + (i ? " " + count : "")}
+              accessibilityLabel={description}
+              ref={hint(description)}
               testID={"t3-tab-" + i}
               onPress={() => onFilter(label)}
               style={({ pressed }) => [
@@ -192,7 +271,9 @@ export function Toolbar({
                   borderRadius: 7,
                   gap: compactNumbers ? 2 : 5,
                   justifyContent: "center",
-                  backgroundColor: selected || pressed ? c.surface2 : "transparent",
+                  backgroundColor: selected || pressed ? ink.selectedTab : "transparent",
+                  borderWidth: 1,
+                  borderColor: selected ? ink.outline : "transparent",
                 },
               ]}
             >
@@ -200,7 +281,7 @@ export function Toolbar({
                 numberOfLines={1}
                 adjustsFontSizeToFit
                 style={{
-                  color: selected ? c.foreground : c.foregroundMuted,
+                  color: selected ? ink.text : ink.normal,
                   fontSize: tabFont,
                   fontWeight: selected ? "600" : "400",
                   flexShrink: 1,
@@ -208,18 +289,21 @@ export function Toolbar({
               >
                 {label}
               </Text>
-              {i > 0 && count > 0 ? (
+              {i > 0 && (count > 0 || refresh) ? (
                 <Text
                   numberOfLines={1}
                   style={{
                     fontSize: Math.min(sm, tabFont),
                     fontWeight: "600",
                     fontVariant: ["tabular-nums"],
-                    color: i === 2 ? c.statusWarning : c.accent,
+                    color: !count ? c.foregroundMuted : i === 2 ? ink.approval : ink.work,
                   }}
                 >
                   {number}
                 </Text>
+              ) : null}
+              {refresh && width / 3 > tabFont * (3.3 + number.length * 0.7) + 30 ? (
+                <Icon name="RefreshCw" size={12} color={ink.detail} />
               ) : null}
             </Pressable>
           );
@@ -233,54 +317,29 @@ export function Toolbar({
           style={[line, { paddingHorizontal: 8, gap: 7, minHeight: touch ? 44 : 25 }]}
         >
           <Icon name="Server" size={14} color={c.accent} />
-          <Text numberOfLines={1} style={[flex, { fontSize: sm, color: c.accent }]}>
+          <Text numberOfLines={1} style={[flex, { fontSize: sm, color: ink.work }]}>
             {host.label}
           </Text>
           <Icon name="X" size={15} color={c.foregroundMuted} />
         </Pressable>
       ) : null}
-      <Modal open={options} title="侧栏显示" onOpenChange={showOptions}>
-        <Modal.Content contentContainerStyle={{ padding: 14 }}>
-          <Text style={heading}>项目排序 · 置顶优先</Text>
-          {sortOptions.map((option) =>
-            choice(
-              option.value,
-              option.label,
-              (state.status === "ready" ? state.values.projectOrder : "created") === option.value,
-              () => void setOrder(option.value),
-              option.value === "name" ? "ArrowDownAZ" : "Clock",
-            ),
-          )}
-          {hosts.length > 1 ? (
-            <View style={{ paddingTop: 8, marginTop: 6, borderTopWidth: 1, borderColor: c.border }}>
-              <Text style={heading}>主机</Text>
-              {choice(
-                "all",
-                "全部主机",
-                !hostId,
-                () => {
-                  onHost(null);
-                  showOptions(false);
-                },
-                "Layers",
-              )}
-              {hosts.map((h) =>
-                choice(
-                  h.id,
-                  h.label,
-                  h.id === hostId,
-                  () => {
-                    onHost(h.id);
-                    showOptions(false);
-                  },
-                  "Server",
-                  h.online ? undefined : "离线",
-                ),
-              )}
-            </View>
-          ) : null}
-        </Modal.Content>
-      </Modal>
+      {options ? (
+        touch ? (
+          <Modal
+            open
+            title="侧栏显示"
+            onOpenChange={(visible) => {
+              if (!visible) showOptions(null);
+            }}
+          >
+            <Modal.Content contentContainerStyle={{ padding: 14 }}>{choices}</Modal.Content>
+          </Modal>
+        ) : (
+          <DesktopMenu view={view} anchor={options} close={() => showOptions(null)}>
+            {choices}
+          </DesktopMenu>
+        )
+      ) : null}
     </View>
   );
 }
