@@ -1,3 +1,6 @@
+import "./verify-scroll.mjs";
+import "./verify-archive.mjs";
+import { projectRows, entryKey } from "./themes/t3code/client/entries.ts";
 import { applyModel, discovering, availableModels } from "./themes/t3code/client/models.ts";
 import {
   mergeSingle,
@@ -349,6 +352,48 @@ function verifyWorkspaceNaming() {
 verifyWorkspaceNaming();
 verifyActivity();
 verifyReview();
+function verifyProjectListing() {
+  const origin = (key, host, name, path, rank) => ({
+    ref: { kind: "project", key, id: key, hostId: host },
+    host,
+    name,
+    path,
+    rank,
+    visible: true,
+    online: true,
+    pinned: false,
+  });
+  const one = origin("1", "Home", "Orbit", "/work/core/Orbit", 4);
+  const two = origin("2", "Office", "Orbit", "/team/Orbit", 1);
+  const three = origin("3", "Home", "Orbit", "/dev/Orbit", 2);
+  const four = origin("4", "Home", "Atlas", "/dev/Atlas", 3);
+  const all = [one, two, three, four];
+  const listing = (origins, merge = true, order = "created", fold = new Set()) =>
+    projectRows(origins, new Map(), fold, merge, order);
+  const rows = listing(all);
+  assert.deepEqual(
+    rows.map((r) => r.label),
+    ["Orbit", "Home · dev/Orbit", "Home · core/Orbit", "Office", "Atlas"],
+  );
+  assert.deepEqual(
+    rows.filter((r) => r.kind === "source").map((r) => r.ref.key),
+    ["3", "1", "2"],
+  );
+  assert.equal(new Set(rows.map(entryKey)).size, rows.length);
+  assert.deepEqual(listing([...all].reverse()).map(entryKey), rows.map(entryKey));
+  assert.equal(listing(all, false).length, 4);
+  assert.equal(listing(all, true, "name")[0].label, "Atlas");
+  assert.equal(listing([...all.slice(0, 3), { ...four, pinned: true }])[0].label, "Atlas");
+  const filtered = listing([one, { ...two, visible: false }, { ...three, visible: false }, four]);
+  assert.equal(entryKey(filtered[0]), entryKey(rows[0]));
+  assert.equal(filtered[0].ref.key, rows[0].ref.key); // Filtering keeps the same group icon.
+  assert.equal(filtered[1].label, "Home · core/Orbit");
+  assert.equal(filtered[1].ref.key, "1");
+  assert.equal(listing(all, true, "created", new Set([rows[0].foldKey])).length, 2);
+  assert.equal(listing([one, { ...two, name: "orbit" }]).length, 2);
+  assert.equal(listing([one, { ...two, online: false }])[2].online, false);
+}
+verifyProjectListing();
 function verifySidebar() {
   assert(mergeSingle(true, 1, 1));
   assert(!mergeSingle(false, 1, 1));

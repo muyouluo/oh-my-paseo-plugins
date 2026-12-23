@@ -1,19 +1,19 @@
 # T3 Code
 
-按项目浏览会话。只有一个会话时，工作区和会话共用一行。多个会话时，工作区可以折叠。切换会话时，侧栏保留当前位置。文件改动在原对话里显示为一行摘要，点开即可预览和引用代码。
+在「待处理」里逐个看完会话，切回「全部」后接着从原位置浏览。点会话直接打开，鼠标移上去就能归档。文件改动跟在对应的回复下方，可以选行引用到下一条消息。
 
 | 深色 | 浅色 |
 | --- | --- |
-| ![深色下的项目导航和对话内审阅](dark.png) | ![浅色下的项目导航和对话内审阅](light.png) |
+| ![深色下的同名项目分组和对话内审阅](dark.png) | ![浅色下的同名项目分组和对话内审阅](light.png) |
 
 <details>
-<summary>对比上一版侧栏</summary>
+<summary>查看新版侧栏与项目图标</summary>
 
-同一组示例会话，窗口为 1320 × 755。合并只有一个会话的工作区后，首屏完整显示的会话从 8 个增加到 14 个。实际数量取决于分组、字号和窗口大小。
-
-| 上一版（3fd5533） | 当前默认布局 |
+| 上一版 · 单主机 | 新版 · 双主机，鼠标移至会话 |
 | --- | --- |
-| <img src="sidebar-before.png" width="300" alt="原侧栏显示重复的工作区名称、目录提示和会话名"> | <img src="sidebar-desktop.png" width="300" alt="新版侧栏将单会话工作区合成一行，筛选入口放在搜索框内"> |
+| <img src="sidebar-before.png" width="300" alt="上一版以数字显示待处理会话数"> | <img src="sidebar-desktop.png" width="300" alt="同名项目只显示一个标题，主机行各自提供新建入口。悬停时，时间位置显示更多和归档按钮"> |
+
+<img src="icons.png" width="450" alt="项目图标选择器，提供十个符号和五种颜色">
 
 </details>
 
@@ -30,17 +30,30 @@ paseo plugin add github:muyouluo/oh-my-paseo-plugins:themes/t3code
 1. 打开「设置 → 侧边栏 → 视图」，把视图改为 **T3 Code**。也可以在命令中心搜索「切换 T3 Code 侧栏」。再执行一次会恢复默认侧栏。
 2. 在「设置 → 外观」里选择 **T3 Code Dark** 或 **T3 Code Light**。侧栏和配色可以分别选择，每台设备独立设置。
 
-多主机用户可以在同一侧栏查看各主机的项目。要在某台主机的对话里使用审阅和引用，请在该主机也安装并允许插件运行。已安装旧版时，可在主机的插件设置中检查更新。
+多主机用户可以在同一侧栏查看各主机的项目。要在某台主机的对话里使用审阅和引用，请在该主机也安装并允许插件运行。Git 安装的旧版可在「设置 → 对应主机 → 插件 → T3 Code」检查更新。请在每台使用插件的主机上分别更新，无需卸载。
 
 ## 侧栏和快捷操作
 
-- 点搜索框右侧的筛选图标选择主机和状态。蓝点数字表示运行中，黄点数字表示待处理，点数字即可筛选。多主机视图在项目旁标出主机名。离线时仍可查看缓存，写入主机的操作暂停。
-- 点项目名折叠项目。工作区和会话按创建时间从新到旧排列，置顶项优先。打开会话只改变选中状态，不自动居中、重排或展开其他分组。
-- 单会话行优先显示会话别名，其次是手动填写的工作区名，再是会话标题。点行直接进入会话。在菜单中选择「工作区操作」即可打开、置顶、改名或归档工作区。多会话分组中，点工作区前的箭头折叠，点名称打开。
-- 桌面右键或悬停后点「⋯」，手机长按。项目和会话置顶只在本设备生效，工作区置顶同步到主机。会话别名只在 T3 Code 内显示，留空恢复原名。
-- 工作区菜单显示分支、目录和 Git 改动。「共享目录」表示同一主机的多个工作区能直接看到彼此的文件修改。需要隔离时可新建独立 Worktree。开启「侧栏显示 Git 增删数」后，同一目录只显示一次统计。
-- 点项目旁的加号创建工作区，名称留空可自动命名。通过菜单重命名只改变显示名称，清空后恢复自动名称。归档需要再次确认。归档最后一个引用托管工作树的工作区时，Paseo 可能移除该工作树。
-- 在「设置 → 主机 → 插件 → T3 Code」或命令中心「T3 Code · 功能设置」可关闭「合并单会话工作区」、开启 Git 统计、调整模型选择器和审阅等功能。切回默认侧栏会隐藏插件的输入框控件、命名栏和对话底部摘要，主题与主动打开的审阅分栏独立保留。
+### 找到要处理的会话
+
+- 「全部」「运行中」「待处理」始终可见。数字跟随搜索词和主机范围更新。查看一条待处理会话后，已读行暂时留在原位，切换筛选条件后移出。返回原列表时恢复滚动位置。
+- 搜索框右侧可以选主机或调整项目顺序。默认置顶在前，其余项目按最新工作区的创建时间排列，也可按项目名称排序。工作区和会话各自在所属分组内置顶优先、按创建时间从新到旧排列。收到消息或打开会话不会改变顺序。
+- 同名项目默认共用一个标题。每个来源保留独立的主机名和新建按钮，同一主机上重名时补充目录信息。点标题可折叠。合并只改变显示方式，目录、会话和操作范围仍然独立。离线主机可查看缓存，写入操作暂停。
+- 点项目图标可以换符号和颜色，或恢复 Paseo 默认图标。图标颜色随主题切换。工作区用折叠箭头或图层标识。会话优先显示状态和置顶标记，可在设置中开启服务商图标。
+
+### 打开、整理和归档
+
+| 想做什么 | 操作 |
+| --- | --- |
+| 打开会话 | 点击标题。单会话工作区合成一行，按会话别名、手动填写的工作区名、会话标题依次取名。多会话工作区点箭头折叠，点名称打开。 |
+| 查看更多操作 | 桌面右键、悬停后点「⋯」或聚焦后按 Shift + F10，手机长按或点「⋯」。单会话行的菜单同时列出会话和工作区操作。 |
+| 归档一条会话 | 悬停点归档图标，或在菜单选择「归档会话」。适用于在线、已读且空闲的会话，执行前再核对状态、队列和后台任务。从命令中心的「已归档」列表可取消归档。 |
+| 置顶与改名 | 项目和会话置顶保存在本设备，工作区置顶同步到主机。会话别名只在 T3 Code 内显示，留空恢复原名。工作区名称可在创建时填写，也可以稍后修改。 |
+| 查看项目目录 | 工作区菜单显示路径、分支和 Git 改动。共享目录中的文件修改彼此可见，需要隔离时可新建独立 Worktree。开启侧栏 Git 统计后，同一目录只显示一次。 |
+
+**归档工作区会影响其中的全部会话**，需再次确认。归档最后一个引用托管目录或工作树的工作区时，Paseo 可能移除对应目录或工作树。请先保存改动。
+
+打开「设置 → 主机 → 插件 → T3 Code」或命令中心的「T3 Code · 功能设置」可以分别调整外观、导航、会话和审阅。关闭「合并同名项目」可让各来源独立显示。切回默认侧栏会隐藏插件的输入框控件、命名栏和对话底部摘要，主题与主动打开的审阅分栏独立保留。
 
 ## 新会话和模型
 
@@ -50,7 +63,7 @@ paseo plugin add github:muyouluo/oh-my-paseo-plugins:themes/t3code
 
 | 改名 | 会话切换 | 新会话选模型 |
 | --- | --- | --- |
-| ![工作区名称输入框](rename.png) | ![切换工作区中的会话](agents.png) | ![浏览服务商的模型](models.png) |
+| ![工作区名称输入框](rename.png) | ![切换工作区中的会话](agents.png) | ![选择服务商后浏览模型](models.png) |
 
 ## 从会话到代码
 
@@ -69,8 +82,12 @@ paseo plugin add github:muyouluo/oh-my-paseo-plugins:themes/t3code
 
 - 审阅请求最近 120 条时间线记录，并请求补全最早一轮。优先按 Paseo 提供的轮次标识归组，旧记录按用户消息和调度等触发事件归组。历史窗口可能不完整。同一主机、会话和轮次的已选与已阅状态在摘要、完整审阅和分栏间共享。选行状态暂存在内存中，离开该轮约 5 分钟后可能清除。已阅标记在本设备保留最近 300 个片段的标识，可在功能设置中清空。
 - 展示工具报告的成功编辑和写入，同一文件可能被编辑多次。增删数统计收到的编辑记录，独立于预览行数。上游明确标示有省略时显示「部分」。包含写入内容但没有增删信息时不显示增删数。每个文件片段最多保留 300 行，每行最多 1000 个字符，引用截断行时附带提示。若宿主省略重命名目标或行号，插件仅使用已收到的路径或行号。通过命令行修改或缺少编辑内容时，可在 Paseo 的「更改」中查看 Git 差异。
-- 主机端只注册 `workspace.create.before` 钩子，将创建表单中的 `t3code.workspaceTitle` 转为工作区标题，并移除该临时字段。未填写时沿用 Paseo 的命名方式。置顶工作区、改名、归档与会话别名由客户端调用对应主机的 Paseo 接口，别名写入会话元数据 `t3code.alias`。项目和会话置顶、功能开关及已阅标记保存在设备设置里。客户端通过 Paseo 读取项目、工作区、会话、服务商、模型和审阅所需的时间线。工作区需要输入时，通过对应主机订阅该工作区的会话状态。只有明确的审批请求才标在会话上，无法定位的输入请求保留在工作区。没有独立服务、文件扫描或第三方上传。安装时不自动切换侧栏或外观。
+- 主机端只注册 `workspace.create.before` 钩子，将创建表单中的 `t3code.workspaceTitle` 转为工作区标题，并移除该临时字段。未填写时沿用 Paseo 的命名方式。置顶工作区、改名、归档与会话别名由客户端调用对应主机的 Paseo 接口，别名写入会话元数据 `t3code.alias`。项目图标、排序、项目和会话置顶、功能开关及已阅标记保存在设备设置里。客户端通过 Paseo 读取项目、工作区、会话、服务商、模型和审阅所需的时间线。工作区需要输入时，通过对应主机订阅该工作区的会话状态。只有明确的审批请求才标在会话上，无法定位的输入请求保留在工作区。没有独立服务、文件扫描或第三方上传。安装时不自动切换侧栏或外观。
 
 ## 设计参考
 
-社区独立制作。项目分组参考 [Codex](https://openai.com/index/introducing-the-codex-app/) 和 [Zed](https://zed.dev/docs/ai/parallel-agents)。筛选和悬停操作参考 [Claude Code](https://code.claude.com/docs/en/desktop#organize-and-find-sessions) 和 [T3 Code 侧栏](https://github.com/pingdotgg/t3code/blob/main/docs/user/thread-sidebar.md)。审阅与配色参考 T3 Code 的[时间线导航](https://github.com/pingdotgg/t3code/blob/main/apps/web/src/components/chat/TimelineMinimap.tsx)、[按轮次查看差异](https://github.com/pingdotgg/t3code/blob/main/apps/web/src/components/DiffPanel.tsx)和[基础色板](https://github.com/pingdotgg/t3code/blob/main/packages/shared/src/themePalettes.ts)。针对 Paseo 的多主机与工作区结构，把审阅和草稿放在同一段会话内。截图使用隔离的 Paseo 0.22.4 Web 客户端及示例数据。
+本插件由社区独立制作。侧栏的分层和项目边界参考 [Apple](https://developer.apple.com/design/human-interface-guidelines/sidebars)、[ChatGPT](https://help.openai.com/en/articles/10169521-projects-in-chatgpt)、[Antigravity](https://antigravity.google/docs/side-panel/) 和 [Orca](https://orca.dev/docs/model/worktrees)。同名项目共用标题，执行操作时仍能辨认主机和目录。
+
+整理会话时保留常用筛选，把归档和管理操作放在会话旁。相关参考包括 [Codex](https://help.openai.com/en/articles/20001333-archiving-and-deleting-codex-chats-in-the-chatgpt-app)、[Claude Code](https://code.claude.com/docs/en/desktop#manage-sessions)、[ZCode](https://zcode.z.ai/cn/docs/task-management)、[DeepSeek 示例](https://github.com/deepseek-ai/chat-demo/blob/main/src/components/sider/SessionItem.tsx)、[Zed](https://zed.dev/docs/ai/parallel-agents) 和 [T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/user/thread-sidebar.md)。审阅和配色另参考 T3 Code 的[按轮次查看差异](https://github.com/pingdotgg/t3code/blob/main/apps/web/src/components/DiffPanel.tsx)和[基础色板](https://github.com/pingdotgg/t3code/blob/main/packages/shared/src/themePalettes.ts)。
+
+截图使用隔离的 Paseo 0.22.4 Web 客户端及示例数据。手机布局为窄屏预览。
