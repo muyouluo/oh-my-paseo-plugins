@@ -13,18 +13,25 @@ import { bookmarks } from "./Preferences";
 import { aliasKey, flip } from "./navigation";
 import { row, flex } from "./Changes";
 
-type Target = {
+type Common = {
   name: string;
   path: string;
   pinned: boolean;
   online: boolean;
   host: string;
+};
+export type WorkspaceTarget = Common & {
+  ref: WorkspaceRef;
+  rename: () => void;
   branch?: string | null;
-} & (
-  | { ref: ProjectRef }
-  | { ref: WorkspaceRef; rename: () => void }
-  | { ref: AgentRef; alias: string }
-);
+  shared: boolean;
+  worktree: boolean;
+  diff: { additions: number; deletions: number } | null;
+};
+type Target =
+  | WorkspaceTarget
+  | (Common & { ref: ProjectRef })
+  | (Common & { ref: AgentRef; alias: string; workspace?: WorkspaceTarget });
 type Props = { view: PluginSidebarViewProps; target: Target };
 export function ActionRow({
   view,
@@ -35,15 +42,16 @@ export function ActionRow({
   const [open, show] = useState(false);
   const desktop = view.layout.platform === "web" && !view.layout.compact;
   const menu = () => show(true);
-  const actions = desktop
-    ? {
-        onContextMenu: (event: { preventDefault(): void; stopPropagation(): void }) => {
-          event.preventDefault();
-          event.stopPropagation();
-          menu();
-        },
-      }
-    : {};
+  const actions =
+    view.layout.platform === "web"
+      ? {
+          onContextMenu: (event: { preventDefault(): void; stopPropagation(): void }) => {
+            event.preventDefault();
+            event.stopPropagation();
+            menu();
+          },
+        }
+      : {};
   return (
     <View
       {...actions}
@@ -57,15 +65,18 @@ export function ActionRow({
           testID={"t3-more-" + target.ref.kind}
           accessibilityRole="button"
           accessibilityLabel={target.name + " 的操作"}
+          pointerEvents={hover ? "auto" : "none"}
           onFocus={() => set(true)}
           onBlur={() => set(false)}
           onPress={menu}
           style={{
-            width: 24,
+            position: "absolute",
+            right: target.ref.kind === "project" ? 30 : 0,
+            width: 28,
             minHeight: 32,
             alignItems: "center",
             justifyContent: "center",
-            opacity: hover ? 1 : 0.35,
+            opacity: hover ? 1 : 0,
           }}
         >
           <Icon name="Ellipsis" color={view.theme.colors.foregroundMuted} size={15} />
@@ -86,7 +97,11 @@ export function ActionRow({
 }
 function Options({ view, target, close }: Props & { close: () => void }) {
   const pins = useSettings(bookmarks);
-  const { ref, online, pinned } = target;
+  const [workspacePage, openWorkspace] = useState(false);
+  const parent = "workspace" in target ? target.workspace : undefined;
+  const details = "rename" in target ? target : parent;
+  const current = workspacePage && parent ? parent : target;
+  const { ref, online, pinned } = current;
   const c = view.theme.colors;
   const toast = useToast();
   const [page, go] = useState<"actions" | "archive" | "alias">("actions");
@@ -171,13 +186,31 @@ function Options({ view, target, close }: Props & { close: () => void }) {
       }}
     >
       <Modal.Content contentContainerStyle={{ padding: 16, gap: 5 }}>
-        <Text style={{ color: c.foreground, fontWeight: "600" }}>{target.name}</Text>
+        <Text style={{ color: c.foreground, fontWeight: "600" }}>{current.name}</Text>
+        {parent && !workspacePage && parent.name !== current.name ? (
+          <Text style={{ color: c.foregroundMuted }}>工作区 · {parent.name}</Text>
+        ) : null}
         <Text style={{ color: c.foregroundMuted }}>
-          {[target.host, online ? null : "离线", target.branch].filter(Boolean).join(" · ")}
+          {[
+            current.host,
+            online ? null : "离线",
+            details?.shared ? "共享目录" : null,
+            details?.worktree ? "Worktree" : null,
+            details?.branch,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </Text>
         <Text selectable style={{ color: c.foregroundMuted, paddingBottom: 10 }}>
-          {target.path}
+          {current.path}
         </Text>
+        {online && details?.diff && details.diff.additions + details.diff.deletions > 0 ? (
+          <View style={[row, { marginBottom: 6 }]}>
+            <Text style={{ color: c.foregroundMuted }}>目录改动</Text>
+            <Text style={{ color: c.statusSuccess }}>+{details.diff.additions}</Text>
+            <Text style={{ color: c.statusDanger }}>−{details.diff.deletions}</Text>
+          </View>
+        ) : null}
         {page === "actions" ? (
           <>
             {action(
@@ -186,13 +219,25 @@ function Options({ view, target, close }: Props & { close: () => void }) {
               () => void perform(pin),
               ref.kind === "workspace" ? !online : pins.status !== "ready",
             )}
-            {"rename" in target
+            {parent && !workspacePage
+              ? action("工作区操作", "Layers", () => {
+                  fail("");
+                  openWorkspace(true);
+                })
+              : null}
+            {"rename" in current
+              ? action("打开工作区", "FolderOpen", () => {
+                  close();
+                  view.navigation.openWorkspace(current.ref);
+                })
+              : null}
+            {"rename" in current
               ? action(
                   "重命名工作区",
                   "Pencil",
                   () => {
                     close();
-                    target.rename();
+                    current.rename();
                   },
                   !online,
                 )
@@ -262,6 +307,12 @@ function Options({ view, target, close }: Props & { close: () => void }) {
             {error}
           </Text>
         ) : null}
+        {workspacePage && page === "actions"
+          ? action("返回会话操作", "ArrowLeft", () => {
+              fail("");
+              openWorkspace(false);
+            })
+          : null}
         {action("取消", "X", close)}
       </Modal.Content>
     </Modal>

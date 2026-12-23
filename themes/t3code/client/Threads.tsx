@@ -1,9 +1,15 @@
 import { Rename } from "./Naming";
-import { useEffect, useRef, useState } from "react";
-import type { FlatList as NativeList } from "react-native";
-import { ActionRow } from "./Actions";
+import { useState } from "react";
+import { ActionRow, type WorkspaceTarget } from "./Actions";
 import { WorkspaceScope } from "./scope";
-import { directoryKey, sharedDirectories, displayTitle } from "./navigation";
+import {
+  directoryKey,
+  sharedDirectories,
+  displayTitle,
+  aliasKey,
+  mergeSingle,
+  newestCreated,
+} from "./navigation";
 import { preferences, bookmarks } from "./Preferences";
 import { Pressable, Text, View } from "react-native";
 import {
@@ -26,7 +32,7 @@ import {
   ProviderIcon,
   FlatList,
   TextInput,
-  ScrollView,
+  Modal,
 } from "@getpaseo/plugin/client/ui";
 
 import { ApprovalWatch, type Requests } from "./approvals";
@@ -40,25 +46,46 @@ const flex = { flex: 1, minWidth: 0 };
 const filters = ["全部", "运行中", "待处理"] as const;
 type Filter = (typeof filters)[number];
 type Extra = { host: string; pinned: boolean; online: boolean };
-type Group = { shared: boolean; stats: boolean; expanded: boolean; hasChildren: boolean };
-type Entry = Extra &
-  (
-    | { kind: "project"; ref: ProjectRef; expanded: boolean }
-    | ({ kind: "workspace"; ref: WorkspaceRef; unresolved: boolean } & Group)
-    | { kind: "agent"; ref: AgentRef; pending: boolean }
+type Group = Extra & {
+  kind: "workspace";
+  ref: WorkspaceRef;
+  shared: boolean;
+  stats: boolean;
+  expanded: boolean;
+  hasChildren: boolean;
+  unresolved: boolean;
+};
+type Session = Extra & { kind: "agent"; ref: AgentRef; pending: boolean; single?: Group };
+type Entry = Group | Session | (Extra & { kind: "project"; ref: ProjectRef; expanded: boolean });
+type ViewProps = { view: PluginSidebarViewProps; rename: (ref: WorkspaceRef) => void };
+function measure(view: PluginSidebarViewProps) {
+  const height = Math.max(
+    touch(view) ? 44 : 33,
+    Math.ceil((view.theme.fontSize?.base ?? 14) * 1.85),
   );
+  return { height, section: height + 12 };
+}
+function GitStat({ view, diff }: { view: PluginSidebarViewProps; diff: WorkspaceTarget["diff"] }) {
+  if (!diff || !(diff.additions + diff.deletions)) return null;
+  const { colors: c, fontSize } = view.theme;
+  const size = fontSize?.sm ?? 12;
+  return (
+    <View style={[row, { gap: 4 }]}>
+      <Text style={{ fontSize: size, color: c.statusSuccess }}>+{diff.additions}</Text>
+      <Text style={{ fontSize: size, color: c.statusDanger }}>−{diff.deletions}</Text>
+    </View>
+  );
+}
 function Conversation({
-  reference,
+  item,
   view,
-  online,
-  pending,
-  host,
-  pinned,
-}: Extra & {
-  reference: AgentRef;
+  workspace,
+}: {
+  item: Session;
   view: PluginSidebarViewProps;
-  pending: boolean;
+  workspace?: WorkspaceTarget & { title?: string | null };
 }) {
+  const { ref: reference, pending, online, host, pinned } = item;
   const agent = useAgent(reference, (a) => ({
     status: a.status,
     attentionReason: a.attentionReason,
@@ -67,119 +94,139 @@ function Conversation({
     lastActivityAt: a.lastActivityAt,
     provider: a.provider,
     title: displayTitle(a),
-    original: a.title,
+    alias: typeof a.metadata[aliasKey] === "string" ? a.metadata[aliasKey] : "",
     cwd: a.cwd,
     model: a.model,
   }));
   const { colors: c, fontSize } = view.theme;
-  const active = view.active.agent?.key === reference.key;
   if (!agent) return null;
+  const active =
+    view.active.agent?.key === reference.key ||
+    (!view.active.agent && !!workspace && view.active.workspace?.key === workspace.ref.key);
   const state = pending ? "permission" : activity(agent, online);
-  const status = {
-    offline: "",
-    permission: "待确认",
-    error: "失败",
-    running: "运行中",
-    waiting: "后台等待",
-    unread: "未读",
-    done: "",
-  }[state];
-  const color =
-    state === "permission"
-      ? c.statusWarning
-      : state === "error"
-        ? c.statusDanger
-        : state === "running" || state === "unread"
-          ? c.accent
-          : c.foregroundMuted;
-  const name = agent.title || agent.model || agent.provider;
+  const urgent = state === "permission" || item.single?.unresolved;
+  const color = urgent
+    ? c.statusWarning
+    : state === "error"
+      ? c.statusDanger
+      : state === "waiting"
+        ? c.foregroundMuted
+        : c.accent;
+  const label = urgent
+    ? pending || state === "permission"
+      ? "待确认"
+      : "需输入"
+    : state === "error"
+      ? "失败"
+      : state === "running"
+        ? "运行中"
+        : state === "waiting"
+          ? "等待"
+          : state === "unread"
+            ? "未读"
+            : null;
+  const name = agent.alias || workspace?.title || agent.title || agent.model || agent.provider;
+  const title = agent.title || agent.model || agent.provider;
+  const height = measure(view).height;
   return (
     <ActionRow
       view={view}
       target={{
         ref: reference,
-        name,
+        name: title,
         path: agent.cwd,
         online,
         host,
         pinned,
-        alias: agent.title && agent.title !== agent.original ? agent.title : "",
+        alias: agent.alias,
+        workspace,
       }}
     >
-      {(menu) => (
+      {(menu, hover) => (
         <Pressable
           onLongPress={menu}
           accessibilityRole="button"
-          aria-selected={active}
           accessibilityState={{ selected: active }}
+          accessibilityLabel={[name, label].filter(Boolean).join(" · ")}
           onPress={() => view.navigation.openAgent(reference)}
           style={({ pressed }) => [
             row,
             flex,
             {
-              minHeight: touch(view) ? 44 : 35,
+              height,
+              paddingLeft: workspace ? 11 : 29,
+              paddingRight: 9,
+              gap: 8,
               borderRadius: 8,
-              paddingRight: 10,
-              paddingLeft: 31,
-              backgroundColor: active ? c.accent + "20" : pressed ? c.surface2 : "transparent",
+              backgroundColor: active ? c.surface2 : pressed || hover ? c.surface1 : "transparent",
             },
           ]}
         >
-          <View
-            pointerEvents="none"
-            style={{
-              position: "absolute",
-              top: 0,
-              bottom: 0,
-              left: 19,
-              width: 1,
-              backgroundColor: active ? c.accent : c.border,
-            }}
-          />
-          {pinned ? <Icon name="Pin" size={11} color={c.accent} /> : null}
-          <ProviderIcon
-            provider={agent.provider}
-            hostId={reference.hostId}
-            size={14}
-            color={active ? c.accent : c.foregroundMuted}
-          />
+          {!workspace && !active ? (
+            <View
+              pointerEvents="none"
+              style={{
+                position: "absolute",
+                left: 14,
+                height,
+                width: 1,
+                backgroundColor: c.border,
+              }}
+            />
+          ) : null}
+          {active ? (
+            <View
+              style={{
+                position: "absolute",
+                left: 1,
+                width: 3,
+                height: 15,
+                borderRadius: 2,
+                backgroundColor: c.accent,
+              }}
+            />
+          ) : null}
+          <View style={{ width: 15, alignItems: "center", justifyContent: "center" }}>
+            {pinned || workspace?.pinned ? (
+              <Icon name="Pin" size={13} color={c.accent} />
+            ) : (
+              <ProviderIcon
+                provider={agent.provider}
+                hostId={reference.hostId}
+                size={14}
+                color={active ? c.foreground : c.foregroundMuted}
+              />
+            )}
+          </View>
           <Text
             numberOfLines={1}
             style={[
               flex,
               {
-                color: active ? c.foreground : c.foregroundMuted,
                 fontSize: fontSize?.base ?? 14,
-                fontWeight: active ? "600" : "400",
+                fontWeight: active ? "500" : "400",
+                color: active ? c.foreground : c.foregroundMuted,
               },
             ]}
           >
             {name}
           </Text>
+          {workspace && item.single?.stats ? <GitStat view={view} diff={workspace.diff} /> : null}
           <View
             style={[
               row,
-              { gap: 4 },
-              (state === "permission" || state === "error") && {
-                paddingHorizontal: 7,
-                paddingVertical: 3,
-                backgroundColor: color + "19",
-                borderRadius: 6,
-              },
+              { gap: 4, minWidth: 32, justifyContent: "flex-end", opacity: hover ? 0 : 1 },
             ]}
           >
-            {state === "unread" || state === "running" ? (
-              <View style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: color }} />
-            ) : null}
             <Text
+              numberOfLines={1}
               style={{
-                color: status ? color : c.foregroundMuted,
                 fontSize: fontSize?.sm ?? 12,
-                fontWeight: state === "permission" ? "500" : "400",
                 fontVariant: ["tabular-nums"],
+                color: label ? color : c.foregroundMuted,
               }}
             >
-              {status || timestamp(agent.lastActivityAt)}
+              {label || timestamp(agent.lastActivityAt)}
             </Text>
           </View>
         </Pressable>
@@ -189,62 +236,47 @@ function Conversation({
 }
 
 function Workspace({
-  rename,
-  reference,
+  item,
   view,
-  online,
-  unresolved,
-  host,
-  pinned,
-  expanded,
-  hasChildren,
-  shared,
-  stats,
   expand,
-}: Extra &
-  Group & {
-    reference: WorkspaceRef;
-    view: PluginSidebarViewProps;
-    unresolved: boolean;
-    rename: (ref: WorkspaceRef) => void;
-    expand: () => void;
-  }) {
+  rename,
+  single,
+}: ViewProps & { item: Group; expand: () => void; single?: Session }) {
+  const { ref: reference, host, pinned, online, unresolved, expanded, hasChildren } = item;
   const w = useWorkspace(reference);
   const { colors: c, fontSize } = view.theme;
   if (!w) return null;
   const name = w.title || w.name;
-  const active = view.active.workspace?.key === reference.key;
-  const current = active && !view.active.agent;
-  const diff = stats && online ? w.diffStat : null;
-  const h = touch(view) ? 44 : 34;
-  const sm = fontSize?.sm ?? 12;
-  const detail = [
-    shared ? "共享目录" : w.kind === "worktree" ? "Worktree" : null,
-    w.branch !== name ? w.branch : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const edit = () => rename(reference);
+  const target: WorkspaceTarget = {
+    ref: reference,
+    path: w.directory,
+    name,
+    host,
+    pinned,
+    online,
+    branch: w.branch,
+    shared: item.shared,
+    worktree: w.kind === "worktree",
+    diff: w.diffStat,
+    rename: () => rename(reference),
+  };
+  if (single)
+    return <Conversation item={single} view={view} workspace={{ ...target, title: w.title }} />;
+  const current = view.active.workspace?.key === reference.key && !view.active.agent;
+  const height = measure(view).height;
   return (
-    <ActionRow
-      view={view}
-      target={{
-        ref: reference,
-        name,
-        host,
-        pinned,
-        online,
-        path: w.directory,
-        branch: w.branch,
-        rename: edit,
-      }}
-    >
+    <ActionRow view={view} target={target}>
       {(menu, hover) => (
         <View
           style={[
             row,
             flex,
-            { gap: 1, borderRadius: 8, backgroundColor: current ? c.accent + "17" : "transparent" },
+            {
+              height,
+              gap: 0,
+              borderRadius: 8,
+              backgroundColor: current ? c.surface2 : hover ? c.surface1 : "transparent",
+            },
           ]}
         >
           <Pressable
@@ -255,8 +287,8 @@ function Workspace({
             onLongPress={menu}
             disabled={!hasChildren}
             style={{
-              width: touch(view) ? 38 : 26,
-              minHeight: h,
+              height,
+              width: touch(view) ? 38 : 30,
               justifyContent: "center",
               alignItems: "center",
             }}
@@ -264,7 +296,7 @@ function Workspace({
             <Icon
               name={hasChildren ? (expanded ? "ChevronDown" : "ChevronRight") : "Layers"}
               size={14}
-              color={active ? c.accent : c.foregroundMuted}
+              color={c.foregroundMuted}
             />
           </Pressable>
           <Pressable
@@ -272,63 +304,31 @@ function Workspace({
             accessibilityState={{ selected: current }}
             onLongPress={menu}
             onPress={() => view.navigation.openWorkspace(reference)}
-            style={[
-              flex,
-              {
-                minHeight: h,
-                justifyContent: "center",
-                gap: 2,
-                paddingVertical: 4,
-                paddingRight: 4,
-              },
-            ]}
+            style={[row, flex, { height, paddingRight: touch(view) ? 9 : 30, gap: 5 }]}
           >
-            <View style={[row, { gap: 5 }]}>
-              {pinned ? <Icon name="Pin" color={c.accent} size={12} /> : null}
-              <Text
-                numberOfLines={1}
-                style={[
-                  flex,
-                  {
-                    color: active ? c.accent : c.foreground,
-                    fontSize: fontSize?.base ?? 14,
-                    fontWeight: "500",
-                  },
-                ]}
-              >
-                {name}
-              </Text>
-              {unresolved ? (
-                <Text style={{ color: c.statusWarning, fontSize: sm }}>需输入</Text>
-              ) : !expanded && hasChildren && w.indicator !== "done" ? (
-                <Text style={{ color: c.accent, fontSize: sm }}>{w.indicatorLabel}</Text>
-              ) : null}
-            </View>
-            {detail || (diff && diff.additions + diff.deletions > 0) ? (
-              <View style={[row, { gap: 5 }]}>
-                <Text numberOfLines={1} style={[flex, { fontSize: sm, color: c.foregroundMuted }]}>
-                  {detail}
-                </Text>
-                {diff && diff.additions + diff.deletions > 0 ? (
-                  <>
-                    <Text style={{ fontSize: sm, color: c.statusSuccess }}>+{diff.additions}</Text>
-                    <Text style={{ fontSize: sm, color: c.statusDanger }}>−{diff.deletions}</Text>
-                  </>
-                ) : null}
-              </View>
-            ) : null}
-          </Pressable>
-          {hover && online ? (
-            <Pressable
-              accessibilityRole="button"
-              testID="t3-rename"
-              accessibilityLabel={"重命名工作区 " + name}
-              onPress={edit}
-              style={{ width: 25, minHeight: 32, alignItems: "center", justifyContent: "center" }}
+            {pinned ? <Icon name="Pin" color={c.accent} size={12} /> : null}
+            <Text
+              numberOfLines={1}
+              style={[
+                flex,
+                {
+                  fontSize: fontSize?.base ?? 14,
+                  color: hasChildren ? c.foreground : c.foregroundMuted,
+                  fontWeight: "500",
+                },
+              ]}
             >
-              <Icon name="Pencil" size={14} color={c.foregroundMuted} />
-            </Pressable>
-          ) : null}
+              {name}
+            </Text>
+            {unresolved ? (
+              <Text style={{ fontSize: fontSize?.sm ?? 12, color: c.statusWarning }}>需输入</Text>
+            ) : !expanded && w.indicator !== "done" ? (
+              <Text style={{ fontSize: fontSize?.sm ?? 12, color: c.accent }}>
+                {w.indicatorLabel}
+              </Text>
+            ) : null}
+            {item.stats ? <GitStat view={view} diff={w.diffStat} /> : null}
+          </Pressable>
         </View>
       )}
     </ActionRow>
@@ -355,7 +355,7 @@ function Project({
   const { colors: c, fontSize } = view.theme;
   if (!project) return null;
   return (
-    <View style={{ marginTop: 9 }}>
+    <View style={{ height: measure(view).section, paddingTop: 12 }}>
       <ActionRow
         view={view}
         target={{
@@ -374,9 +374,13 @@ function Project({
               accessibilityState={{ expanded }}
               onPress={expand}
               onLongPress={menu}
-              style={[row, flex, { minHeight: touch(view) ? 44 : 36, paddingLeft: 4, gap: 6 }]}
+              style={[row, flex, { height: measure(view).height, paddingLeft: 8, gap: 8 }]}
             >
-              <ProjectIcon project={reference} size={18} />
+              {expanded ? (
+                <ProjectIcon project={reference} size={17} />
+              ) : (
+                <Icon name="ChevronRight" size={17} color={c.foregroundMuted} />
+              )}
               <Text
                 numberOfLines={1}
                 style={[
@@ -391,30 +395,28 @@ function Project({
                 <Text
                   numberOfLines={1}
                   style={{
-                    maxWidth: "35%",
-                    borderRadius: 5,
-                    paddingHorizontal: 6,
-                    paddingVertical: 2,
+                    maxWidth: "32%",
                     fontSize: fontSize?.sm ?? 12,
-                    backgroundColor: online ? c.accent + "16" : c.surface2,
-                    color: online ? c.accent : c.foregroundMuted,
+                    color: c.foregroundMuted,
                   }}
                 >
                   {online ? host : host + " · 离线"}
                 </Text>
               ) : null}
-              <Icon
-                name={expanded ? "ChevronDown" : "ChevronRight"}
-                size={14}
-                color={c.foregroundMuted}
-              />
+              {!touch(view) ? <View style={{ width: 20 }} /> : null}
             </Pressable>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={"在 " + project.displayName + " 新建工作区"}
               disabled={!online}
               onPress={() => view.navigation.openProject(reference)}
-              style={{ opacity: online ? 1 : 0.35, padding: touch(view) ? 14 : 7 }}
+              style={{
+                opacity: online ? 1 : 0.35,
+                width: touch(view) ? 44 : 30,
+                height: measure(view).height,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
             >
               <Icon name="Plus" size={16} color={c.foregroundMuted} />
             </Pressable>
@@ -438,7 +440,7 @@ export function Threads(view: PluginSidebarViewProps) {
   const agentsPinned = new Set(pins.status === "ready" ? pins.values.agents : []);
   const [hostChoice, selectHost] = useState<string | null>(null);
   const hostId = hosts.some((h) => h.serverId === hostChoice) ? hostChoice : null;
-  const listRef = useRef<NativeList<Entry>>(null);
+  const [options, showOptions] = useState(false);
   const query = term.trim().toLowerCase();
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [foldedResults, setResults] = useState(new Set<string>());
@@ -461,7 +463,7 @@ export function Threads(view: PluginSidebarViewProps) {
   );
   const workspaceGroups = useWorkspaces({
     where: (w) => !w.background && (!hostId || hostId === w.hostId),
-    orderBy: ["lastPromptAt", "desc"],
+    orderBy: newestCreated,
     groupBy: (w) => {
       const keys = ["all", "project/" + (w.project?.key ?? "")];
       if (w.directory) keys.push("dir/" + directoryKey(w.hostId, w.directory));
@@ -497,10 +499,10 @@ export function Threads(view: PluginSidebarViewProps) {
   }
   const conversations = useAgents({
     where: (a) => !a.background && visible.has(a.workspace.key),
-    orderBy: ["lastActivityAt", "desc"],
+    orderBy: newestCreated,
     groupBy: (a) => {
       const key = a.workspace.key;
-      const keys: string[] = [];
+      const keys: string[] = ["all/" + key];
       const state = hasRequest(key, a.id) ? "permission" : activity(a, online(a.hostId));
       if (state === "permission") keys.push("permission/" + key);
       if (
@@ -534,6 +536,16 @@ export function Threads(view: PluginSidebarViewProps) {
   }
   const counts = [0, running.size, attention.size + unresolved];
   const allowed = filter === "全部" ? null : filter === "运行中" ? running : attention;
+  // A merged session competes with workspaces for its position. Keep its
+  // device bookmark separate from the workspace pin synced by the host.
+  const compact = flags?.compactRows ?? true;
+  const topRows = new Set(pinned);
+  if (compact && agentsPinned.size) {
+    for (const key of visible) {
+      const all = byWorkspace.get("all/" + key);
+      if (all?.length === 1 && agentsPinned.has(all[0].key)) topRows.add(key);
+    }
+  }
   const byProject = new Map<string, Entry[]>();
   const dirty = new Set(groups.get("dirty")?.map((w) => w.key));
   const priority = (set: Set<string>) => (a: { key: string }, b: { key: string }) =>
@@ -541,7 +553,7 @@ export function Threads(view: PluginSidebarViewProps) {
   for (const group of workspaceGroups) {
     if (!group.key.startsWith("project/")) continue;
     const list: Entry[] = [];
-    for (const ref of [...group.items].sort(priority(pinned))) {
+    for (const ref of [...group.items].sort(priority(topRows))) {
       const agents = (byWorkspace.get("match/" + ref.key) ?? []).filter(
         (a) => !allowed || allowed.has(a.key),
       );
@@ -552,7 +564,7 @@ export function Threads(view: PluginSidebarViewProps) {
       const isShared = shared.has(ref.key);
       const expanded = !closed.has(ref.key);
       const host = hostName(ref.hostId);
-      list.push({
+      const workspace: Group = {
         kind: "workspace",
         ref,
         online: connected,
@@ -562,9 +574,15 @@ export function Threads(view: PluginSidebarViewProps) {
         hasChildren: agents.length > 0,
         unresolved: pending.has(ref.key),
         shared: isShared,
-        stats: !!flags?.stats && dirty.has(ref.key),
-      });
-      if (expanded)
+        stats: !!flags?.inlineStats && connected && dirty.has(ref.key),
+      };
+      const single = mergeSingle(
+        compact,
+        byWorkspace.get("all/" + ref.key)?.length ?? 0,
+        agents.length,
+      );
+      if (!single) list.push(workspace);
+      if (single || expanded)
         for (const a of agents.sort(priority(agentsPinned)))
           list.push({
             kind: "agent",
@@ -573,6 +591,7 @@ export function Threads(view: PluginSidebarViewProps) {
             host,
             pinned: agentsPinned.has(a.key),
             pending: hasRequest(ref.key, a.id),
+            single: single ? workspace : undefined,
           });
     }
     if (list.length) byProject.set(group.key.slice("project/".length), list);
@@ -599,78 +618,60 @@ export function Threads(view: PluginSidebarViewProps) {
   rows.push(...(byProject.get("") ?? []));
   // Choose after filtering, folding and sorting so a hidden row cannot own the only badge.
   const used = new Set<string>();
-  for (const item of rows) {
-    if (item.kind !== "workspace" || !item.shared || !item.stats) continue;
+  for (const entry of rows) {
+    const item =
+      entry.kind === "workspace" ? entry : entry.kind === "agent" ? entry.single : undefined;
+    if (!item?.shared || !item.stats) continue;
     const dir = shared.get(item.ref.key);
     if (!dir) continue;
     item.stats = !used.has(dir);
     used.add(dir);
   }
-  const active = view.active.agent?.key ?? view.active.workspace?.key;
-  const parent = view.active.workspace?.key;
-  const project = workspaceGroups
-    .find((g) => g.key.startsWith("project/") && g.items.some((w) => w.key === parent))
-    ?.key.slice(8);
-  const follow = flags?.follow;
-  useEffect(() => {
-    if (!follow || !parent || filtering) return;
-    setCollapsed((old) => {
-      if (!old.has(parent) && (!project || !old.has(project))) return old;
-      const next = new Set(old);
-      next.delete(parent);
-      if (project) next.delete(project);
-      return next;
-    });
-  }, [active, parent, project, follow, filtering]);
-  const index = rows.findIndex((item) => item.ref.key === active);
-  const positioned = useRef<string | undefined>(undefined);
-  const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const attempts = useRef(0);
-  useEffect(() => {
-    if (!follow || filtering || index < 0 || !active || positioned.current === active) return;
-    const timer = setTimeout(() => {
-      if (!listRef.current) return;
-      attempts.current = 0;
-      positioned.current = active;
-      listRef.current.scrollToIndex({ index, animated: false, viewPosition: 0.42 });
-    }, 120);
-    return () => clearTimeout(timer);
-  }, [index, active, follow, filtering]);
-  useEffect(() => () => clearTimeout(retry.current), [active, index]);
+
+  // No scroll command or expansion on focus changes. The selected row and
+  // its siblings keep exactly the same height, even as badges change.
+  const sizes = measure(view);
+  let offset = 0;
+  const layout = rows.map((item, index) => {
+    const length = item.kind === "project" ? sizes.section : sizes.height;
+    const frame = { index, length, offset };
+    offset += length;
+    return frame;
+  });
   function render({ item }: { item: Entry }) {
-    const common = { host: item.host, online: item.online, pinned: item.pinned };
     if (item.kind === "project")
       return (
         <Project
-          {...common}
           expanded={item.expanded}
           reference={item.ref}
+          online={item.online}
+          host={item.host}
+          pinned={item.pinned}
           view={view}
-          multi={hosts.length > 1}
+          multi={!hostId && hosts.length > 1}
           expand={() => fold(item.ref.key)}
         />
       );
     if (item.kind === "workspace")
       return (
+        <Workspace item={item} view={view} rename={rename} expand={() => fold(item.ref.key)} />
+      );
+    if (item.single)
+      return (
         <Workspace
-          {...common}
-          unresolved={item.unresolved}
-          shared={item.shared}
-          stats={item.stats}
-          expanded={item.expanded}
-          hasChildren={item.hasChildren}
-          reference={item.ref}
+          item={item.single}
+          single={item}
           view={view}
           rename={rename}
           expand={() => fold(item.ref.key)}
         />
       );
-    return <Conversation {...common} pending={item.pending} reference={item.ref} view={view} />;
+    return <Conversation item={item} view={view} />;
   }
   const noItems = filter === "全部" ? "还没有项目" : "暂无" + filter + "的会话";
 
   return (
-    <View style={[flex, { paddingHorizontal: 10, gap: 10 }]}>
+    <View style={[flex, { paddingHorizontal: 9, gap: 2 }]}>
       {view.active.workspace ? <WorkspaceScope reference={view.active.workspace} /> : null}
       {approvals.map((workspace) => (
         <ApprovalWatch key={workspace.key} workspace={workspace} publish={publish} />
@@ -723,99 +724,129 @@ export function Threads(view: PluginSidebarViewProps) {
                 <Icon name="X" size={16} color={c.foregroundMuted} />
               </Pressable>
             ) : null}
-          </View>
-          {hosts.length > 1 ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={{ flexGrow: 0, flexShrink: 0 }}
-              contentContainerStyle={[row, { gap: 5 }]}
+            {!query && filter === "全部"
+              ? filters.slice(1).map((label, i) =>
+                  counts[i + 1] ? (
+                    <Pressable
+                      key={label}
+                      accessibilityRole="button"
+                      accessibilityLabel={label + " " + counts[i + 1]}
+                      onPress={() => {
+                        setFilter(label);
+                        setResults(new Set());
+                      }}
+                      style={[
+                        row,
+                        { gap: 4, minHeight: 32, minWidth: 26, justifyContent: "center" },
+                      ]}
+                    >
+                      <View
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: 3,
+                          backgroundColor: i ? c.statusWarning : c.accent,
+                        }}
+                      />
+                      <Text style={{ fontSize: fontSize?.sm ?? 12, color: c.foregroundMuted }}>
+                        {counts[i + 1]}
+                      </Text>
+                    </Pressable>
+                  ) : null,
+                )
+              : null}
+            <Pressable
+              testID="t3-filters"
+              accessibilityRole="button"
+              accessibilityLabel="筛选主机和状态"
+              onPress={() => showOptions(true)}
+              style={{ width: 26, minHeight: 32, alignItems: "center", justifyContent: "center" }}
             >
-              {[{ serverId: null, label: "全部主机" }, ...hosts].map((h) => (
+              <Icon
+                name="SlidersHorizontal"
+                size={15}
+                color={hostId || filter !== "全部" ? c.accent : c.foregroundMuted}
+              />
+            </Pressable>
+          </View>
+          {hostId || filter !== "全部" ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="清除筛选"
+              onPress={() => {
+                selectHost(null);
+                setFilter("全部");
+                setResults(new Set());
+              }}
+              style={[row, { paddingHorizontal: 9, minHeight: 32 }]}
+            >
+              <Text
+                numberOfLines={1}
+                style={[flex, { color: c.accent, fontSize: fontSize?.sm ?? 12 }]}
+              >
+                {[hostId ? hostName(hostId) : null, filter === "全部" ? null : filter]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </Text>
+              <Icon name="X" size={14} color={c.foregroundMuted} />
+            </Pressable>
+          ) : null}
+          <Modal open={options} title="筛选会话" onOpenChange={showOptions}>
+            <Modal.Content contentContainerStyle={{ gap: 4, padding: 14 }}>
+              {filters.map((label, i) => (
                 <Pressable
+                  key={label}
                   accessibilityRole="button"
-                  accessibilityState={{ selected: h.serverId === hostId }}
-                  key={h.serverId ?? "all"}
-                  onPress={() => selectHost(h.serverId)}
-                  style={{
-                    maxWidth: 150,
-                    minHeight: touch(view) ? 40 : 28,
-                    justifyContent: "center",
-                    paddingHorizontal: 8,
-                    borderRadius: 7,
-                    backgroundColor: h.serverId === hostId ? c.accent + "18" : c.surface1,
+                  accessibilityState={{ selected: label === filter }}
+                  onPress={() => {
+                    setFilter(label);
+                    setResults(new Set());
+                    showOptions(false);
                   }}
+                  style={[row, { height: 44, paddingHorizontal: 10 }]}
                 >
-                  <Text
-                    numberOfLines={1}
-                    style={{
-                      fontSize: fontSize?.sm ?? 12,
-                      color: h.serverId === hostId ? c.accent : c.foregroundMuted,
-                    }}
-                  >
-                    {h.serverId ? hostName(h.serverId) : h.label}
+                  <Text style={[flex, { color: label === filter ? c.accent : c.foreground }]}>
+                    {label}
+                    {i ? "  " + counts[i] : ""}
                   </Text>
+                  {label === filter ? <Icon name="Check" size={16} color={c.accent} /> : null}
                 </Pressable>
               ))}
-            </ScrollView>
-          ) : null}
-          <View style={[row, { gap: 3 }]}>
-            {filters.map((label, i) => (
-              <Pressable
-                key={label}
-                onPress={() => {
-                  setFilter(label);
-                  setResults(new Set());
-                }}
-                accessibilityRole="button"
-                aria-selected={filter === label}
-                accessibilityState={{ selected: filter === label }}
-                style={[
-                  flex,
-                  {
-                    alignItems: "center",
-                    minHeight: touch(view) ? 44 : 30,
-                    justifyContent: "center",
-                    borderRadius: 8,
-                    backgroundColor: label === filter ? c.accent + "20" : "transparent",
-                  },
-                ]}
-              >
-                <Text
-                  style={{
-                    color: label === filter ? c.accent : c.foregroundMuted,
-                    fontSize: fontSize?.sm ?? 12,
-                    fontWeight: "500",
-                  }}
-                >
-                  {label}
-                  {counts[i] ? "  " + counts[i] : ""}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
+              {hosts.length > 1 ? (
+                <View style={{ borderTopWidth: 1, borderColor: c.border, paddingTop: 4 }}>
+                  {[{ serverId: null }, ...hosts].map((h) => (
+                    <Pressable
+                      key={h.serverId ?? "all"}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: h.serverId === hostId }}
+                      onPress={() => {
+                        selectHost(h.serverId);
+                        setResults(new Set());
+                        showOptions(false);
+                      }}
+                      style={[row, { height: 44, paddingHorizontal: 10 }]}
+                    >
+                      <Icon name="Server" size={15} color={c.foregroundMuted} />
+                      <Text
+                        numberOfLines={1}
+                        style={[flex, { color: h.serverId === hostId ? c.accent : c.foreground }]}
+                      >
+                        {h.serverId ? hostName(h.serverId) : "全部主机"}
+                      </Text>
+                      {h.serverId === hostId ? (
+                        <Icon name="Check" size={16} color={c.accent} />
+                      ) : null}
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null}
+            </Modal.Content>
+          </Modal>
         </>
       )}
 
       <FlatList
-        ref={listRef}
-        onScrollToIndexFailed={(info) => {
-          if (attempts.current++ >= 2 || info.index !== index) return;
-          listRef.current?.scrollToOffset({
-            offset: info.averageItemLength * info.index,
-            animated: false,
-          });
-          clearTimeout(retry.current);
-          retry.current = setTimeout(
-            () =>
-              listRef.current?.scrollToIndex({
-                index: info.index,
-                animated: false,
-                viewPosition: 0.42,
-              }),
-            200,
-          );
-        }}
+        getItemLayout={(_, index) => layout[index]}
         contentContainerStyle={{ paddingBottom: view.layout.compact ? 85 : 10 }}
         data={rows}
         keyExtractor={(item) => item.kind + ":" + item.ref.key}

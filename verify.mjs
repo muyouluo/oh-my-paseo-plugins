@@ -1,5 +1,7 @@
 import { applyModel, discovering, availableModels } from "./themes/t3code/client/models.ts";
 import {
+  mergeSingle,
+  newestCreated,
   directoryKey,
   displayTitle,
   sharedDirectories,
@@ -348,6 +350,26 @@ verifyWorkspaceNaming();
 verifyActivity();
 verifyReview();
 function verifySidebar() {
+  assert(mergeSingle(true, 1, 1));
+  assert(!mergeSingle(false, 1, 1));
+  assert(!mergeSingle(true, 2, 1)); // Filtering must not hide the workspace.
+  assert(!mergeSingle(true, 0, 0));
+  const row = (key, day) => ({
+    ref: { key },
+    createdAt: "2026-12-" + day,
+    lastActivityAt: "",
+    lastPromptAt: "",
+  });
+  const threads = [row("A", "03"), row("C", "04"), row("B", "04")];
+  const ordered = () =>
+    threads
+      .slice()
+      .sort(newestCreated)
+      .map((t) => t.ref.key);
+  assert.deepEqual(ordered(), ["B", "C", "A"]);
+  threads[0].lastActivityAt = threads[0].lastPromptAt = "2026-12-24";
+  assert.deepEqual(ordered(), ["B", "C", "A"]);
+
   const home = directoryKey("home", "C:\\Work\\Repo\\");
   assert.equal(home, directoryKey("home", "c:/work/repo"));
   assert.notEqual(home, directoryKey("office", "C:\\Work\\Repo"));

@@ -27,7 +27,11 @@ export default function register(client: PluginClientContext) {
     return useFeatures()?.review ? <ReviewLink {...props} /> : null;
   }
   function Pill(props: PluginComposerPillItemProps) {
-    return useFeatures()?.switcher ? <SwitchPill {...props} client={client} /> : null;
+    const flags = useFeatures();
+    return flags?.switcher &&
+      (props.layout.compact || props.layout.platform !== "web" || flags.desktopPill) ? (
+      <SwitchPill {...props} client={client} />
+    ) : null;
   }
   function Draft(props: PluginComposerItemProps) {
     const flags = useFeatures();

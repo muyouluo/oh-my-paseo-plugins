@@ -15,12 +15,13 @@ export const preferences = defineSettings({
   scope: "device",
   version: 1,
   schema: z.object({
-    stats: z.boolean().default(true),
+    inlineStats: z.boolean().default(false),
+    desktopPill: z.boolean().default(false),
     switcher: z.boolean().default(true),
     starter: z.boolean().default(true),
     naming: z.boolean().default(true),
     review: z.boolean().default(true),
-    follow: z.boolean().default(true),
+    compactRows: z.boolean().default(true),
   }),
 });
 export const bookmarks = defineSettings({
@@ -63,12 +64,13 @@ export function useReadMarks(host: string, agent: string, turn: string) {
 }
 
 const items = [
-  ["stats", "显示 Git 增删数", "共用目录只展示一次统计。"],
-  ["follow", "定位当前会话", "切换会话时展开对应工作区并滚动到当前行。"],
-  ["switcher", "会话与模型", "在已有会话和新建草稿中提供增强选择器。"],
+  ["compactRows", "合并单会话工作区", "只含一个会话的工作区用一行显示。右键或长按可管理工作区。"],
+  ["inlineStats", "侧栏显示 Git 增删数", "关闭时仍可在工作区菜单查看分支、共享目录和改动。"],
+  ["switcher", "增强模型选择器", "在新会话助手和手机会话中切换模型。"],
+  ["desktopPill", "桌面会话快捷按钮", "在桌面输入框上方显示「会话与模型」，需开启增强选择器。"],
   ["starter", "新会话快捷操作", "从草稿工具栏查看目录、插入任务模板。"],
   ["naming", "新建工作区时命名", "在创建表单中显示工作区名称。"],
-  ["review", "对话内审阅", "在对话末尾显示改动和操作。分栏仍可从命令中心打开。"],
+  ["review", "对话内审阅", "有文件改动时显示审阅卡片。分栏仍可从命令中心打开。"],
 ] as const;
 export function Preferences({ theme }: PluginSurfaceProps) {
   const state = useSettings(preferences);

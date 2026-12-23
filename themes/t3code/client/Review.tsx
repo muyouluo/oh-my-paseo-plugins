@@ -75,7 +75,7 @@ export function ReviewLink({ theme, agentId, host, layout }: PluginChatFooterIte
         <Text style={{ color: theme.colors.accent }}>无法读取审阅记录，点此重试</Text>
       </Pressable>
     );
-  if (!agent || !online || busy || !turns?.some((t) => t.steps.length)) return null;
+  if (!agent || !online || busy || !turns?.at(-1)?.changes.length) return null;
   return (
     <Desk
       key={agentId}
@@ -162,7 +162,7 @@ function Desk({
   const c = theme.colors;
   const sm = theme.fontSize?.sm ?? 12;
   const size = theme.fontSize?.base ?? 14;
-  const [mode, show] = useState<Mode>(inline ? "summary" : "full");
+  const [mode, show] = useState<Mode>(inline ? "closed" : "full");
   const [menu, setMenu] = useState(false);
   const [width, resize] = useState(inline ? 740 : 370);
   const compact = target.compact;
@@ -203,7 +203,59 @@ function Desk({
       setMenu(true);
       return;
     }
-    show(full ? "summary" : "full");
+    show(full ? (file ? "closed" : "summary") : "full");
+  }
+  // Keep the resting footer to one line. Navigation and code actions belong
+  // in the expanded review, where the user has the context to use them.
+  if (inline && mode === "closed" && file) {
+    const paths = new Set(turn.changes.map((change) => change.label));
+    const name = paths.size === 1 ? basename(file.label) : paths.size + " 个文件";
+    return (
+      <View
+        style={[
+          row,
+          {
+            marginVertical: 8,
+            borderRadius: 10,
+            backgroundColor: c.surface1,
+            paddingHorizontal: 12,
+            gap: 6,
+          },
+        ]}
+      >
+        <Pressable
+          onPress={() => show("summary")}
+          accessibilityRole="button"
+          accessibilityLabel={"展开改动预览 " + name}
+          accessibilityState={{ expanded: false }}
+          testID="t3-preview"
+          style={[row, flex, { minHeight: compact ? 44 : 40, gap: 8 }]}
+        >
+          <Icon name="FileCode2" size={16} color={c.foregroundMuted} />
+          <Text
+            numberOfLines={1}
+            ellipsizeMode="middle"
+            style={{ color: c.foreground, fontSize: sm, fontWeight: "500", flexShrink: 1 }}
+          >
+            {name}
+          </Text>
+          <Stats files={turn.changes} theme={theme} />
+          {!compact && selection.picked.size > 0 ? (
+            <Text style={{ fontSize: sm, color: c.accent }}>已选 {selection.picked.size}</Text>
+          ) : null}
+        </Pressable>
+        <Pressable
+          testID="t3-review-open"
+          accessibilityRole="button"
+          accessibilityLabel="完整审阅"
+          onPress={open}
+          style={[row, { minHeight: compact ? 44 : 40, gap: 3 }]}
+        >
+          <Text style={{ fontSize: sm, color: c.foregroundMuted }}>审阅</Text>
+          <Icon name="ChevronRight" size={14} color={c.foregroundMuted} />
+        </Pressable>
+      </View>
+    );
   }
   const actions = (
     <View style={[row, { gap: 3 }]}>
@@ -222,7 +274,7 @@ function Desk({
         <Pressable
           testID="t3-review-open"
           accessibilityRole="button"
-          accessibilityLabel={full ? "返回摘要" : openLabel}
+          accessibilityLabel={openLabel}
           onPress={open}
           style={[row, { minHeight: height, gap: 5, paddingHorizontal: 4 }]}
         >

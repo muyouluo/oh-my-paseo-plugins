@@ -25,3 +25,16 @@ export function displayTitle(agent: {
 export function flip(keys: readonly string[], key: string) {
   return keys.includes(key) ? keys.filter((x) => x !== key) : [key, ...keys];
 }
+
+// Activity and read timestamps can change when a tab is selected.
+// Keep the order deterministic even for imported sessions with equal timestamps.
+export function newestCreated(
+  a: { createdAt: string | null; ref: { key: string } },
+  b: { createdAt: string | null; ref: { key: string } },
+) {
+  const delta = (b.createdAt ?? "").localeCompare(a.createdAt ?? "");
+  return delta || a.ref.key.localeCompare(b.ref.key);
+}
+export function mergeSingle(enabled: boolean, total: number, matched: number) {
+  return enabled && total === 1 && matched === 1;
+}

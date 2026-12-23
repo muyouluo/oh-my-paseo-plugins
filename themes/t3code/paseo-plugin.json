@@ -1,11 +1,11 @@
 {
   "id": "t3code",
   "name": "T3 Code",
-  "description": "Choose T3 Code in Settings → Sidebar. Pin projects and sessions, identify shared checkouts, switch models, and review edits. Includes themes and a workspace naming hook. Chinese interface.",
+  "description": "Choose T3 Code in Settings → Sidebar. Browse sessions by project, keep your place when switching, and review edits inline. Includes themes and a workspace naming hook. Chinese interface.",
   "translations": {
     "zh-CN": {
       "name": "T3 Code",
-      "description": "在「设置 → 侧边栏」选择 T3 Code。支持置顶、折叠、共享目录提示、会话与模型切换、逐轮审阅和已阅记录。含深浅主题和主机端工作区命名钩子。"
+      "description": "在「设置 → 侧边栏」选择 T3 Code。按项目浏览会话，单会话合并为一行，切换时保留列表位置。支持主机筛选、模型切换和对话内审阅。含深浅主题和主机端工作区命名钩子。"
     }
   },
   "media": ["light.png", "dark.png"],
