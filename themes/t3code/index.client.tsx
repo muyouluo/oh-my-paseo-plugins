@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { useSyncExternalStore } from "react";
 import type { PluginClientContext, PluginChatFooterItemProps } from "@getpaseo/plugin/client";
 import palettes from "./client/palettes";
@@ -27,6 +28,7 @@ export default function register(client: PluginClientContext) {
       icon: "GitCompare",
       locations: ["explorer"],
       minWidth: 370,
+      params: z.object({ turnId: z.string().optional() }),
       identity: () => "review",
       Component: Review,
     }),

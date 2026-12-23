@@ -17,6 +17,8 @@ export interface FileChange {
   clipped: boolean;
   added: number;
   removed: number;
+  previous?: string;
+  operation?: "create" | "delete" | "move";
 }
 interface Step {
   id: string;
@@ -58,55 +60,115 @@ function file(id: string, label: string, lines: EditLine[], partial = false): Fi
   };
 }
 
+// Git quotes non-ASCII path bytes as C-style octal escapes. This decoder
+// also works in React Native, where Buffer is not part of the plugin API.
+function unquote(path: string) {
+  if (!path.startsWith('"') || !path.endsWith('"')) return path;
+  const escapes: Record<string, string> = {
+    t: "\t",
+    n: "\n",
+    r: "\r",
+    a: "\x07",
+    b: "\b",
+    f: "\f",
+    v: "\v",
+    '"': '"',
+    "\\": "\\",
+  };
+  return path.slice(1, -1).replace(/(?:\\[0-7]{1,3})+|\\[abfnrtv"\\]/g, (token) => {
+    if (token[1] in escapes) return escapes[token[1]];
+    const bytes = token
+      .split("\\")
+      .slice(1)
+      .map((oct) => "%" + parseInt(oct, 8).toString(16).padStart(2, "0"));
+    try {
+      return decodeURIComponent(bytes.join(""));
+    } catch {
+      return token;
+    }
+  });
+}
 function pathOf(header: string) {
-  const path = header.slice(4).split("\t")[0];
+  const path = unquote(header.split("\t")[0]);
   return path === "/dev/null" ? "" : path.replace(/^[ab]\//, "");
 }
 
-// Codex can pack multiple Git patches into one tool row. File headers only
-// have special meaning outside hunks, where "---" and "+++" may also be code.
+// Providers may put several files in the same call, omit hunk coordinates,
+// or give a rename's old path in both --- and +++ headers.
 function patch(text: string, id: string, fallback: string) {
   const result: FileChange[] = [];
-  const rows = split(text);
+  const rows = text.replace(/\r\n/g, "\n").split("\n");
   let before: number | undefined, after: number | undefined;
   let oldRemaining = 0,
     newRemaining = 0;
-  let oldPath = "",
-    newPath = "",
+  let left = "",
+    right = "",
     inHunk = false,
     partial = false;
+  let operation: FileChange["operation"];
   let lines: EditLine[] = [];
   function flush() {
-    if (lines.some((l) => l.kind !== "header")) {
-      result.push(file(id + "/" + result.length, newPath || oldPath || fallback, lines, partial));
+    if (lines.some((l) => l.kind !== "header") || operation) {
+      const change = file(id + "/" + result.length, right || left || fallback, lines, partial);
+      if (left && right && left !== right) change.previous = left;
+      if (operation) change.operation = operation;
+      result.push(change);
     }
-    oldPath = newPath = "";
+    left = right = "";
     lines = [];
+    before = after = operation = undefined;
     inHunk = partial = false;
   }
   for (let i = 0; i < rows.length; i++) {
     const line = rows[i];
-    const git = line.match(/^diff --git a\/(.*?) b\/(.+)$/);
     if (line.startsWith("diff --git ")) {
       flush();
-      oldPath = git?.[1] ?? "";
-      newPath = git?.[2] ?? "";
+      const git = line.match(/^diff --git ("(?:\\.|[^"\\])*"|a\/.*?) ("(?:\\.|[^"\\])*"|b\/.*)$/);
+      if (git) {
+        left = pathOf(git[1]);
+        right = pathOf(git[2]);
+        if (left !== right) operation = "move";
+      }
       continue;
     }
-    const completedHunk = before != null && oldRemaining === 0 && newRemaining === 0;
+    if (line.startsWith("rename from ")) {
+      left = unquote(line.slice(12));
+      operation = "move";
+      continue;
+    }
+    if (line.startsWith("rename to ")) {
+      right = unquote(line.slice(10));
+      operation = "move";
+      continue;
+    }
+    if (line.startsWith("new file mode ")) {
+      operation = "create";
+      continue;
+    }
+    if (line.startsWith("deleted file mode ")) {
+      operation = "delete";
+      continue;
+    }
+    const complete = before != null && oldRemaining === 0 && newRemaining === 0;
     const nextFile =
       rows[i + 2]?.startsWith("@@") &&
-      (completedHunk ||
+      (complete ||
         rows[i - 1] === "" ||
         (before == null && line.startsWith("--- a/") && rows[i + 1]?.startsWith("+++ b/")));
     if (line.startsWith("--- ") && rows[i + 1]?.startsWith("+++ ") && (!inHunk || nextFile)) {
       if (inHunk) flush();
-      // Some providers send literal "--- a" / "+++ b" placeholders.
-      if (line !== "--- a" || rows[i + 1] !== "+++ b") {
-        oldPath = pathOf(line);
-        newPath = pathOf(rows[i + 1]);
+      const plus = rows[++i];
+      if (line !== "--- a" || plus !== "+++ b") {
+        const old = pathOf(line.slice(4)),
+          next = pathOf(plus.slice(4));
+        if (operation !== "move" || old !== next || (old !== left && next !== right)) {
+          left = old;
+          right = next;
+        }
+        if (!old) operation = "create";
+        else if (!next) operation = "delete";
+        else operation = left !== right ? "move" : undefined;
       }
-      i++;
       continue;
     }
     if (line.startsWith("@@")) {
@@ -119,18 +181,30 @@ function patch(text: string, id: string, fallback: string) {
       lines.push({ kind: "header", text: line });
       continue;
     }
-    if (/^\.\.\.\[(truncated|\d+ more files omitted)\]/.test(line)) {
+    if (/^\.\.\.\[(?:truncated(?: \d+ chars)?|\d+ more files omitted)\]/.test(line)) {
       partial = true;
+      const last = lines.at(-1);
+      if (last && last.kind !== "header" && line.includes("truncated")) last.truncated = true;
       continue;
+    }
+    if (!inHunk && operation === "create" && line.startsWith("+")) {
+      inHunk = true;
+      after = 1;
+    }
+    if (!inHunk && operation === "delete" && line.startsWith("-")) {
+      inHunk = true;
+      before = 1;
     }
     if (!inHunk || !/^[ +-]/.test(line)) continue;
     const kind = line[0] === "+" ? "add" : line[0] === "-" ? "remove" : "same";
-    lines.push({
-      kind,
-      text: line.slice(1),
-      line: kind === "remove" ? before : after,
-      oldPath: kind === "remove" && oldPath ? oldPath : undefined,
-    });
+    if (lines.length < MAX_LINES) {
+      lines.push({
+        kind,
+        text: line.slice(1),
+        line: kind === "remove" ? before : after,
+        oldPath: kind === "remove" && left ? left : undefined,
+      });
+    } else partial = true;
     if (kind !== "add" && before != null) {
       before++;
       oldRemaining--;
@@ -140,9 +214,7 @@ function patch(text: string, id: string, fallback: string) {
       newRemaining--;
     }
   }
-
   flush();
-  if (rows.length > MAX_LINES && result.length) result[result.length - 1].clipped = true;
   return result;
 }
 
@@ -190,6 +262,7 @@ const triggers = new Set([
 export function projectHistory(page: Page) {
   const turns: Turn[] = [];
   const known = new Map<string, Turn>();
+  let unbound: Turn | undefined;
   const pending = new Map<string, Step>();
   for (const { item, seqStart, turnId } of page.entries) {
     const id = page.epoch + ":" + seqStart;
@@ -197,7 +270,11 @@ export function projectHistory(page: Page) {
       item.type === "user_message" ||
       item.type === "provider_switch" ||
       (item.type === "tool_call" && triggers.has(item.name));
-    let turn = turnId ? known.get(turnId) : trigger ? undefined : turns.at(-1);
+    let turn = turnId
+      ? (known.get(turnId) ?? (!trigger ? unbound : undefined))
+      : trigger
+        ? undefined
+        : turns.at(-1);
     if (!turn) {
       turn = {
         id: turnId ? page.epoch + ":turn:" + turnId : id,
@@ -206,7 +283,11 @@ export function projectHistory(page: Page) {
         changes: [],
       };
       turns.push(turn);
-      if (turnId) known.set(turnId, turn);
+      unbound = turnId ? undefined : turn;
+    }
+    if (turnId) {
+      known.set(turnId, turn);
+      unbound = undefined;
     }
     if (item.type === "user_message") turn.prompt = item.text.slice(0, 200);
     if (item.type !== "tool_call") continue;
@@ -237,4 +318,27 @@ export function citation(path: string, line?: EditLine) {
     line.text +
     (line.truncated ? "…（已截断）" : "")
   );
+}
+
+// Pair equal blocks by position. For uneven blocks require the same
+// explicit line number on both sides of the edit.
+export function partner(lines: EditLine[], index: number) {
+  const row = lines[index];
+  if (!row || (row.kind !== "add" && row.kind !== "remove") || row.truncated) return -1;
+  let first = index;
+  while (first > 0 && lines[first - 1].kind === row.kind) first--;
+  let removed = first;
+  if (row.kind === "add") while (removed > 0 && lines[removed - 1].kind === "remove") removed--;
+  let added = removed;
+  while (lines[added]?.kind === "remove") added++;
+  let end = added;
+  while (lines[end]?.kind === "add") end++;
+  const other = row.kind === "add" ? removed + (index - first) : added + (index - first);
+  if (removed === added || added === end || other >= end || (row.kind === "add" && other >= added))
+    return -1;
+  const opposite = lines[other];
+  if (!opposite?.text.trim() || opposite.truncated) return -1;
+  if (added - removed !== end - added && (row.line == null || row.line !== opposite.line))
+    return -1;
+  return other;
 }

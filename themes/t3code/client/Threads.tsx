@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
-  getPaseoClient,
   useAgent,
   useAgents,
   useHosts,
@@ -16,7 +15,7 @@ import {
 } from "@getpaseo/plugin/client";
 import { Icon, ProjectIcon, ProviderIcon, FlatList, TextInput } from "@getpaseo/plugin/client/ui";
 
-import { useQueries } from "@tanstack/react-query";
+import { ApprovalWatch, type Requests } from "./approvals";
 import { activity, needsAttention, timestamp, workspaceApproval } from "./status";
 
 const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
@@ -73,6 +72,7 @@ function Conversation({
   return (
     <Pressable
       accessibilityRole="button"
+      aria-selected={active}
       accessibilityState={{ selected: active }}
       onPress={() => view.navigation.openAgent(reference)}
       style={({ pressed }) => [
@@ -86,6 +86,17 @@ function Conversation({
         },
       ]}
     >
+      <View
+        pointerEvents="none"
+        style={{
+          position: "absolute",
+          top: 0,
+          bottom: 0,
+          left: 16,
+          width: 1,
+          backgroundColor: active ? c.accent : c.border,
+        }}
+      />
       <ProviderIcon
         provider={agent.provider}
         hostId={reference.hostId}
@@ -99,21 +110,38 @@ function Conversation({
           {
             color: active ? c.foreground : c.foregroundMuted,
             fontSize: fontSize?.base ?? 14,
-            fontWeight: active ? "500" : "400",
+            fontWeight: active ? "600" : "400",
           },
         ]}
       >
         {agent.title || agent.model || agent.provider}
       </Text>
-      <Text
-        style={{
-          color: status ? color : c.foregroundMuted,
-          fontSize: fontSize?.sm ?? 12,
-          fontVariant: ["tabular-nums"],
-        }}
+      <View
+        style={[
+          row,
+          { gap: 4 },
+          (state === "permission" || state === "error") && {
+            paddingHorizontal: 7,
+            paddingVertical: 3,
+            backgroundColor: color + "19",
+            borderRadius: 6,
+          },
+        ]}
       >
-        {status || timestamp(agent.lastActivityAt)}
-      </Text>
+        {state === "unread" || state === "running" ? (
+          <View style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: color }} />
+        ) : null}
+        <Text
+          style={{
+            color: status ? color : c.foregroundMuted,
+            fontSize: fontSize?.sm ?? 12,
+            fontWeight: state === "permission" ? "500" : "400",
+            fontVariant: ["tabular-nums"],
+          }}
+        >
+          {status || timestamp(agent.lastActivityAt)}
+        </Text>
+      </View>
     </Pressable>
   );
 }
@@ -138,17 +166,28 @@ function Workspace({
   const { colors: c, fontSize } = view.theme;
   if (!workspace) return null;
   const name = workspace.title || workspace.name;
+  const current = view.active.workspace?.key === reference.key && !view.active.agent;
   return (
     <View>
       <Pressable
         accessibilityRole="button"
         onPress={() => view.navigation.openWorkspace(reference)}
-        style={[row, { paddingHorizontal: 10, minHeight: view.layout.compact ? 44 : 30 }]}
+        aria-selected={current}
+        accessibilityState={{ selected: current }}
+        style={[
+          row,
+          {
+            paddingHorizontal: 10,
+            minHeight: view.layout.compact ? 44 : 30,
+            borderRadius: 7,
+            backgroundColor: current ? c.accent + "17" : "transparent",
+          },
+        ]}
       >
         <Icon
           name={workspace.branch ? "GitBranch" : "Layers"}
           size={13}
-          color={c.foregroundMuted}
+          color={current ? c.accent : c.foregroundMuted}
         />
         <Text
           numberOfLines={1}
@@ -156,14 +195,15 @@ function Workspace({
             flex,
             {
               fontSize: fontSize?.sm ?? 12,
-              color: c.foregroundMuted,
+              color: current ? c.accent : c.foregroundMuted,
             },
           ]}
         >
           {name}
+          {workspace.branch && workspace.branch !== name ? "  /  " + workspace.branch : ""}
         </Text>
         {unresolved ? (
-          <Text style={{ fontSize: fontSize?.sm ?? 12, color: c.statusWarning }}>待确认</Text>
+          <Text style={{ fontSize: fontSize?.sm ?? 12, color: c.statusWarning }}>需输入</Text>
         ) : online &&
           workspace.diffStat &&
           workspace.diffStat.additions + workspace.diffStat.deletions > 0 ? (
@@ -202,6 +242,7 @@ function Project({
       <View style={row}>
         <Pressable
           accessibilityRole="button"
+          aria-expanded={expanded}
           accessibilityState={{ expanded }}
           onPress={expand}
           style={[row, flex, { minHeight: view.layout.compact ? 44 : 36, paddingLeft: 9 }]}
@@ -262,6 +303,12 @@ export function Threads(view: PluginSidebarViewProps) {
 
   const connections = new Map(hosts.map((h) => [h.serverId, h]));
   const online = (id: string) => connections.get(id)?.status === "online";
+  const [confirmed, publish] = useState<Requests>(() => new Map());
+  const matchingProjects = new Set(
+    useProjects({ where: (p) => !!query && p.displayName.toLowerCase().includes(query) }).map(
+      (p) => p.key,
+    ),
+  );
   const workspaceGroups = useWorkspaces({
     where: (w) => !w.background,
     orderBy: ["lastPromptAt", "desc"],
@@ -269,6 +316,7 @@ export function Threads(view: PluginSidebarViewProps) {
       const keys = ["all", "project/" + (w.project?.key ?? "")];
       if (
         !query ||
+        matchingProjects.has(w.project?.key ?? "") ||
         [w.projectDisplayName, w.title, w.name, w.branch, connections.get(w.hostId)?.label].some(
           (value) => value?.toLowerCase().includes(query),
         )
@@ -282,41 +330,17 @@ export function Threads(view: PluginSidebarViewProps) {
   const visible = new Set(groups.get("all")?.map((w) => w.key));
   const matches = new Set(groups.get("matched")?.map((w) => w.key));
   const approvals = groups.get("approval") ?? [];
-  // The sidebar snapshot exposes a workspace signal but omits pendingPermissions.
-  // Look up only workspaces with that signal. Keep the workspace actionable if
-  // a host disconnects or the requesting agent has not been loaded yet.
-  const requests = useQueries({
-    queries: approvals.map((w) => ({
-      queryKey: ["t3code", "approvals", w.hostId, w.id],
-      queryFn: async () => {
-        const client = getPaseoClient(w.hostId);
-        const page = await client.agents.list({
-          filter: { workspaceId: w.id },
-          sort: [{ key: "status_priority", direction: "asc" }],
-          page: { limit: 50 },
-        });
-        return page.entries
-          .filter(({ agent }) => agent.pendingPermissions.length > 0)
-          .map(({ agent }) => agent.id);
-      },
-      refetchInterval: 15000,
-      gcTime: 0,
-      retry: 1,
-    })),
-  });
-  const confirmed = new Set<string>();
-  approvals.forEach((w, i) => {
-    for (const id of requests[i].data ?? []) confirmed.add(JSON.stringify([w.hostId, id]));
-  });
+  const waiting = new Set(approvals.map((w) => w.key));
+  function hasRequest(key: string, id: string) {
+    return waiting.has(key) && confirmed.get(key)?.has(id) === true;
+  }
   const conversations = useAgents({
     where: (a) => !a.background && visible.has(a.workspace.key),
     orderBy: ["lastActivityAt", "desc"],
     groupBy: (a) => {
       const key = a.workspace.key;
-      const keys = ["all/" + key];
-      const state = confirmed.has(JSON.stringify([a.hostId, a.id]))
-        ? "permission"
-        : activity(a, online(a.hostId));
+      const keys: string[] = [];
+      const state = hasRequest(key, a.id) ? "permission" : activity(a, online(a.hostId));
       if (state === "permission") keys.push("permission/" + key);
       if (
         matches.has(key) ||
@@ -333,7 +357,7 @@ export function Threads(view: PluginSidebarViewProps) {
   const running = new Set(byWorkspace.get("running")?.map((a) => a.key));
   const attention = new Set(byWorkspace.get("attention")?.map((a) => a.key));
   const pending = new Set<string>();
-  const requesters = new Set<string>();
+
   let unresolved = 0;
   for (const w of approvals) {
     const key = w.key;
@@ -343,12 +367,7 @@ export function Threads(view: PluginSidebarViewProps) {
     )
       continue;
     pending.add(key);
-    const all = byWorkspace.get("all/" + key) ?? [];
-    if (all.length === 1) {
-      requesters.add(all[0].key);
-      attention.add(all[0].key);
-      running.delete(all[0].key);
-    } else unresolved++;
+    unresolved++;
   }
   const counts = [0, running.size, attention.size + unresolved];
   const allowed = filter === "全部" ? null : filter === "运行中" ? running : attention;
@@ -368,14 +387,14 @@ export function Threads(view: PluginSidebarViewProps) {
         kind: "workspace",
         ref,
         online: connected,
-        unresolved: pending.has(ref.key) && byWorkspace.get("all/" + ref.key)?.length !== 1,
+        unresolved: pending.has(ref.key),
       });
       for (const a of agents)
         list.push({
           kind: "agent",
           ref: a,
           online: connected,
-          pending: requesters.has(a.key) || confirmed.has(JSON.stringify([a.hostId, a.id])),
+          pending: hasRequest(ref.key, a.id),
         });
     }
     if (list.length) byProject.set(group.key.slice("project/".length), list);
@@ -427,6 +446,9 @@ export function Threads(view: PluginSidebarViewProps) {
 
   return (
     <View style={[flex, { paddingHorizontal: 10, gap: 10 }]}>
+      {approvals.map((workspace) => (
+        <ApprovalWatch key={workspace.key} workspace={workspace} publish={publish} />
+      ))}
       <View
         style={[
           row,
@@ -475,12 +497,14 @@ export function Threads(view: PluginSidebarViewProps) {
               setResults(new Set());
             }}
             accessibilityRole="button"
+            aria-selected={filter === label}
             accessibilityState={{ selected: filter === label }}
             style={[
               flex,
               {
                 alignItems: "center",
-                paddingVertical: view.layout.compact ? 12 : 7,
+                minHeight: view.layout.compact ? 44 : 30,
+                justifyContent: "center",
                 borderRadius: 8,
                 backgroundColor: label === filter ? c.accent + "20" : "transparent",
               },

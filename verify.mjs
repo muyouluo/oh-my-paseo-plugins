@@ -2,7 +2,7 @@ import fs from "node:fs";
 import assert from "node:assert/strict";
 import { reviewTarget, appendQuote, undoQuote } from "./themes/t3code/client/session.ts";
 import { activity, needsAttention, workspaceApproval } from "./themes/t3code/client/status.ts";
-import { citation, projectHistory } from "./themes/t3code/client/history.ts";
+import { citation, partner, projectHistory } from "./themes/t3code/client/history.ts";
 
 const read = (path) => JSON.parse(fs.readFileSync(new URL(path, import.meta.url), "utf8"));
 const { version, plugins } = read("catalog.json");
@@ -188,6 +188,51 @@ function verifyReview() {
       ["two", 1, 1],
     ],
   );
+  const filesFor = (unifiedDiff) =>
+    projectHistory({ entries: [tool(1, "F", { unifiedDiff })] })[0].changes;
+  const [created] = filesFor(
+    "diff --git a/new.ts b/new.ts\n--- /dev/null\n+++ b/new.ts\n+foo\n+bar",
+  );
+  assert.equal(created.added, 2);
+  assert.equal(citation(created.label, created.lines[1]), "new.ts:2\n> bar");
+  const [han] = filesFor(
+    '--- "a/src/\\344\\270\\255.ts"\n+++ "b/src/\\344\\270\\255.ts"\n@@ -1 +1 @@\n-x\n+y',
+  );
+  assert.equal(han.label, "src/中.ts");
+  const [moved, empty] = filesFor(
+    "diff --git a/orig b/dest\nrename from orig\nrename to dest\ndiff --git a/blank b/blank\n--- /dev/null\n+++ b/blank",
+  );
+  assert.equal(moved.label, "dest");
+  assert.equal(moved.previous, "orig");
+  assert.equal(empty.label, "blank");
+  const [conflict] = filesFor(
+    "diff --git a/before b/after\n--- a/before\n+++ b/before\n@@ -1 +1 @@\n-1\n+2",
+  );
+  assert.equal(citation(conflict.label, conflict.lines[2]), "after:1\n> 2");
+  const [partial] = filesFor("@@ -0,0 +1,2 @@\n+hello\n+partial\n...[truncated 57 chars]");
+  assert.equal(partial.clipped, true);
+  assert.match(citation(partial.label, partial.lines[2]), /已截断/);
+  const mixed = projectHistory({
+    entries: [
+      { item: { type: "user_message", text: "first" }, seqStart: 1 },
+      tool(2, "B", { newString: "now" }),
+    ],
+  });
+  assert.equal(mixed.length, 1);
+  assert.equal(mixed[0].prompt, "first");
+  const [two] = filesFor("@@\n-first\n-second\n+one\n+two");
+  assert.deepEqual(
+    two.lines.map((_, i) => partner(two.lines, i)),
+    [-1, 3, 4, 1, 2],
+  );
+  const [odd] = filesFor("@@\n-first\n-second\n+one");
+  assert.equal(partner(odd.lines, 2), -1);
+  const [spaced] = filesFor(
+    "diff --git a/Project b/index.ts b/Project b/index.ts\n--- a/Project b/index.ts\n+++ b/Project b/index.ts\n@@ -1 +1 @@\n-a\n+b",
+  );
+  assert.equal(spaced.label, "Project b/index.ts");
+  assert.equal(spaced.previous, undefined);
+  assert.equal(spaced.lines[1].oldPath, "Project b/index.ts");
   const scheduled = projectHistory({
     entries: [
       { seqStart: 0, item: { type: "user_message", text: "user" } },
