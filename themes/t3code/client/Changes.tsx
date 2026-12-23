@@ -18,10 +18,14 @@ export function basename(path: string) {
 export function Stats({ files, theme }: { files: FileChange[]; theme: Theme }) {
   const plus = files.reduce((sum, f) => sum + f.added, 0);
   const minus = files.reduce((sum, f) => sum + f.removed, 0);
-  if (!plus && !minus) return null;
+  const partial = files.some((f) => f.incomplete);
+  if (!plus && !minus && !partial) return null;
   const style = { fontSize: theme.fontSize?.sm ?? 12, fontFamily: mono };
   return (
     <View style={row}>
+      {partial ? (
+        <Text style={{ color: theme.colors.statusWarning, fontSize: style.fontSize }}>部分</Text>
+      ) : null}
       <Text style={[style, { color: theme.colors.statusSuccess }]}>+{plus}</Text>
       <Text style={[style, { color: theme.colors.statusDanger }]}>−{minus}</Text>
     </View>
@@ -29,9 +33,9 @@ export function Stats({ files, theme }: { files: FileChange[]; theme: Theme }) {
 }
 
 const empty = new Set<string>();
-export function useSelection(target: DraftTarget, turn: Turn, kind: "pick" | "read" = "pick") {
+export function useSelection(target: DraftTarget, turn: Turn) {
   const cache = useQueryClient();
-  const key = ["t3code", kind, target.hostId, target.agentId, turn.id];
+  const key = ["t3code", "pick", target.hostId, target.agentId, turn.id];
   const { data } = useQuery<Set<string>>({
     queryKey: key,
     queryFn: () => empty,
@@ -536,7 +540,9 @@ export function Lines({
       ) : null}
       {file.clipped && !selectedOnly ? (
         <Text style={{ color: c.foregroundMuted, fontSize: size, padding: 8 }}>
-          片段已截断，统计仅含可见内容
+          {file.incomplete
+            ? "上游记录不完整，只统计已收到的内容"
+            : "预览已截断，统计包含未展示的行"}
         </Text>
       ) : null}
     </View>

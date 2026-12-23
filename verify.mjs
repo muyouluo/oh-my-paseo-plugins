@@ -1,3 +1,10 @@
+import { applyModel, discovering, availableModels } from "./themes/t3code/client/models.ts";
+import {
+  directoryKey,
+  displayTitle,
+  sharedDirectories,
+  flip,
+} from "./themes/t3code/client/navigation.ts";
 import { namedRequest, titleKey } from "./themes/t3code/shared/naming.ts";
 import fs from "node:fs";
 import assert from "node:assert/strict";
@@ -116,6 +123,21 @@ function verifyReview() {
       item: { ...edit, detail: { type: "edit", filePath: "alpha.txt", ...detail } },
     };
   }
+  const large = projectHistory({
+    entries: [
+      tool(0, "large", { oldString: "old\n".repeat(300), newString: "new\n".repeat(300) }),
+      tool(1, "large", {
+        unifiedDiff: "@@ -1,300 +1,300 @@\n" + "-old\n".repeat(300) + "+new\n".repeat(300),
+      }),
+      tool(2, "large", { unifiedDiff: "@@\n+x\n...[2 more files omitted]" }),
+    ],
+  })[0].changes;
+  for (const change of large.slice(0, 2)) {
+    assert.deepEqual([change.added, change.removed, change.lines.length], [300, 300, 300]);
+    assert.equal(change.clipped, true);
+    assert.equal(change.incomplete, false);
+  }
+  assert.equal(large[2].incomplete, true);
   const multi = [
     "diff --git a/alpha.txt b/alpha.txt",
     "--- a/alpha.txt",
@@ -325,4 +347,74 @@ function verifyWorkspaceNaming() {
 verifyWorkspaceNaming();
 verifyActivity();
 verifyReview();
-console.log("Catalog, themes and review passed");
+function verifySidebar() {
+  const home = directoryKey("home", "C:\\Work\\Repo\\");
+  assert.equal(home, directoryKey("home", "c:/work/repo"));
+  assert.notEqual(home, directoryKey("office", "C:\\Work\\Repo"));
+  assert.notEqual(home, directoryKey("home", "C:\\Work\\Repo-branch"));
+  assert.notEqual(directoryKey("office", "/Work"), directoryKey("office", "/work"));
+  const grouped = sharedDirectories([
+    { key: "dir/" + home, items: [{ key: "a" }, { key: "b" }] },
+    { key: "dir/other", items: [{ key: "c" }] },
+    { key: "project/a", items: [{ key: "a" }, { key: "c" }] },
+  ]);
+  assert.deepEqual([...grouped.keys()], ["a", "b"]);
+  assert.deepEqual(flip(flip(["a"], "b"), "b"), ["a"]);
+  assert.equal(displayTitle({ title: "original", metadata: { "t3code.alias": "alias" } }), "alias");
+  assert.equal(displayTitle({ title: "original", metadata: {} }), "original");
+}
+async function verifyModels() {
+  assert(discovering([{ status: "ready" }, { status: "loading" }]));
+  assert(!discovering([{ status: "ready" }, { status: "loading", enabled: false }]));
+  assert.throws(() => availableModels({ models: [{ id: "cached" }], error: "offline" }), /offline/);
+  assert.deepEqual(
+    availableModels({ models: [{ id: "old", isSelectable: false }, { id: "new" }] }),
+    [{ id: "new" }],
+  );
+  assert.deepEqual(availableModels({ models: [] }), []);
+  const calls = [];
+  const draft = {
+    context: "draft",
+    agent: { provider: "old", model: "a", mode: "ask", thinking: "high", options: { plan: true } },
+    setProvider: async (value) => calls.push(["provider", value]),
+    setModel: async (value) => {
+      calls.push(["model", value]);
+      if (value === "bad") throw Error("refused");
+    },
+    setMode: async (value) => calls.push(["mode", value]),
+    setThinking: async (value) => calls.push(["thinking", value]),
+    setOptions: async (value) => calls.push(["options", value]),
+  };
+  await assert.rejects(applyModel(draft, "new", "bad"), /refused/);
+  assert.deepEqual(calls, [
+    ["provider", "new"],
+    ["model", "bad"],
+    ["provider", "old"],
+    ["model", "a"],
+    ["mode", "ask"],
+    ["thinking", "high"],
+    ["options", { plan: true }],
+  ]);
+  calls.length = 0;
+  await assert.rejects(applyModel({ ...draft, context: "agent" }, "new", "ok"), /已有会话/);
+  assert.deepEqual(calls, []);
+  await applyModel(draft, "old", "good");
+  assert.deepEqual(calls, [["model", "good"]]);
+  await assert.rejects(
+    applyModel(
+      {
+        ...draft,
+        setMode: async () => {
+          throw Error("invalid");
+        },
+      },
+      "new",
+      "bad",
+    ),
+    /部分参数未恢复/,
+  );
+  assert.deepEqual(calls.at(-1), ["options", { plan: true }]);
+}
+verifySidebar();
+await verifyModels();
+console.log("Catalog, themes, sidebar, model switching and review passed");

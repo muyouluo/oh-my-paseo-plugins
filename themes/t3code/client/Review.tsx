@@ -1,3 +1,4 @@
+import { useReadMarks } from "./Preferences";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useHistory } from "./timeline";
@@ -63,8 +64,18 @@ export function Review(props: PluginAgentPanelProps<{ turnId?: string }>) {
 export function ReviewLink({ theme, agentId, host, layout }: PluginChatFooterItemProps) {
   const { agent, query, busy, online } = useHistory(agentId, host.id);
   const turns = query.data;
-  if (!agent || !online || busy || query.isError || !turns?.some((t) => t.steps.length))
-    return null;
+  if (agent && online && !busy && query.isError)
+    return (
+      <Pressable
+        accessibilityRole="button"
+        style={[row, { padding: 12 }]}
+        onPress={() => void query.refetch()}
+      >
+        <Icon name="RefreshCw" size={15} color={theme.colors.accent} />
+        <Text style={{ color: theme.colors.accent }}>无法读取审阅记录，点此重试</Text>
+      </Pressable>
+    );
+  if (!agent || !online || busy || !turns?.some((t) => t.steps.length)) return null;
   return (
     <Desk
       key={agentId}
@@ -169,7 +180,7 @@ function Desk({
   );
   const file = chosen[0] ?? turn.changes[0];
   const grouped = chosen.length > 1 || chosen.some((f) => selection.picked.has(f.id));
-  const read = useSelection(target, turn, "read");
+  const read = useReadMarks(target.hostId, agentId, turn.id);
   function jump(i: number) {
     pick(i === turns.length - 1 ? undefined : turns[i].id);
     setMenu(false);

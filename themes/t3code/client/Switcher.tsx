@@ -1,4 +1,7 @@
-import { useState, useRef } from "react";
+import { displayTitle } from "./navigation";
+import { useScope } from "./scope";
+import { applyModel, discovering, availableModels } from "./models";
+import { useState, useRef, useEffect } from "react";
 import { Pressable, View, Text } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -66,7 +69,8 @@ export function SwitchPill({
 }
 function Running({ target, ...props }: Host & { target: Target; close: () => void }) {
   const [composer] = useComposers({ agentId: target.agentId });
-  const cwd = useWorkspace(target.workspaceId, (w) => w.directory);
+  const directory = useWorkspace(target.workspaceId, (w) => w.directory);
+  const cwd = useAgent(target.agentId, (a) => a.cwd) || directory;
   if (!composer)
     return (
       <Text style={{ padding: 16, color: props.theme.colors.foregroundMuted }}>当前会话不可用</Text>
@@ -74,48 +78,113 @@ function Running({ target, ...props }: Host & { target: Target; close: () => voi
   return <Chooser {...props} target={target} composer={composer} cwd={cwd ?? undefined} />;
 }
 
-export function DraftChoice(props: Host) {
+const templates = [
+  ["了解项目", "请梳理当前项目的目录、入口和测试方式，先只读分析。"],
+  ["审查更改", "请审查当前工作区的 Git 变更，按影响排序说明问题和建议。"],
+  ["制定计划", "请先给出实施步骤、风险和验证方法，等我确认后再修改。"],
+] as const;
+export function DraftChoice({
+  starter,
+  switcher,
+  ...props
+}: Host & { starter: boolean; switcher: boolean }) {
   const composer = useComposer();
-  const [open, setOpen] = useState(false);
-  const [collapsed, collapse] = useState(false);
+  const scope = useScope(composer.context, props.host.id);
+  const toast = useToast();
+  const [page, open] = useState<"start" | "models" | null>(null);
   if (composer.context === "agent") return null;
-  if (props.layout.compact && !collapsed)
-    return (
-      <View style={{ borderTopWidth: 1, borderColor: props.theme.colors.border, marginTop: 6 }}>
-        <Chooser {...props} composer={composer} close={() => collapse(true)} />
-      </View>
-    );
   const c = props.theme.colors;
+  const compact = props.layout.compact;
+  function insert(text: string) {
+    try {
+      const prompt = composer.prompt;
+      composer.setPrompt(prompt + (prompt && !prompt.endsWith("\n") ? "\n" : "") + text);
+      open(null);
+      void composer.focus().catch(() => toast.show("已追加到草稿"));
+    } catch {
+      toast.error("草稿暂时不可编辑");
+    }
+  }
+  const start = page === "start" && starter;
+  const caption = starter ? "新会话助手" : "选择服务商与模型";
   return (
     <>
       <Pressable
         accessibilityRole="button"
         testID="t3-draft-picker"
-        accessibilityLabel="选择服务商与模型"
-        onPress={() => (props.layout.compact ? collapse(false) : setOpen(true))}
+        accessibilityLabel={caption}
+        onPress={() => open(starter ? "start" : "models")}
         style={({ pressed }) => [
           row,
           {
-            minHeight: props.layout.platform === "web" && !props.layout.compact ? 32 : 44,
-            paddingHorizontal: 10,
+            minHeight: compact ? 44 : 32,
+            paddingHorizontal: 9,
             borderRadius: 8,
             backgroundColor: pressed ? c.surface2 : "transparent",
           },
         ]}
       >
-        <Icon name="Layers" color={c.accent} size={16} />
-        <Text style={{ fontSize: props.theme.fontSize?.base ?? 14, color: c.foreground }}>
-          服务商与模型
-        </Text>
-        <Icon name="ChevronDown" color={c.foregroundMuted} size={14} />
+        <Icon name={starter ? "Sparkles" : "Layers"} color={c.foregroundMuted} size={16} />
+        {compact ? <Text style={{ color: c.foreground }}>{caption}</Text> : null}
       </Pressable>
-      {!props.layout.compact ? (
-        <Modal open={open} onOpenChange={setOpen} title="选择服务商与模型">
-          <Modal.Content contentContainerStyle={{ padding: 0, gap: 0 }} scrollable={false}>
-            {open ? <Chooser {...props} composer={composer} close={() => setOpen(false)} /> : null}
-          </Modal.Content>
-        </Modal>
-      ) : null}
+      <Modal
+        open={!!page}
+        onOpenChange={(v) => {
+          if (!v) open(null);
+        }}
+        title={start ? "新会话助手" : "选择服务商与模型"}
+      >
+        <Modal.Content
+          scrollable={start}
+          contentContainerStyle={start ? { gap: 10 } : { gap: 0, padding: 0 }}
+        >
+          {start ? (
+            <>
+              <Text style={{ color: c.foreground, fontWeight: "600" }}>
+                {[props.host.label, scope?.name, scope?.branch].filter(Boolean).join(" · ")}
+              </Text>
+              <Text selectable style={{ color: c.foregroundMuted }}>
+                {scope?.directory || "当前未获取到目录，模型选择使用主机范围"}
+              </Text>
+              {switcher ? (
+                <Pressable
+                  testID="t3-open-models"
+                  accessibilityRole="button"
+                  onPress={() => open("models")}
+                  style={[row, { padding: 12, backgroundColor: c.surface1, borderRadius: 10 }]}
+                >
+                  <Icon name="Layers" size={16} color={c.accent} />
+                  <Text style={[flex, { color: c.accent }]}>服务商与模型</Text>
+                  <Text numberOfLines={1} style={{ maxWidth: "50%", color: c.foregroundMuted }}>
+                    {composer.agent.model || composer.agent.provider}
+                  </Text>
+                  <Icon name="ChevronRight" size={15} color={c.foregroundMuted} />
+                </Pressable>
+              ) : null}
+              <Text style={{ color: c.foregroundMuted, marginTop: 6 }}>追加到草稿，不会发送</Text>
+              {templates.map(([name, text]) => (
+                <Pressable
+                  key={name}
+                  accessibilityRole="button"
+                  onPress={() => insert(text)}
+                  style={{ padding: 12, borderRadius: 10, gap: 4, backgroundColor: c.surface1 }}
+                >
+                  <Text style={{ color: c.foreground, fontWeight: "600" }}>{name}</Text>
+                  <Text style={{ color: c.foregroundMuted }}>{text}</Text>
+                </Pressable>
+              ))}
+            </>
+          ) : page === "models" && switcher ? (
+            <Chooser
+              key={scope?.directory ?? props.host.id}
+              {...props}
+              composer={composer}
+              cwd={scope?.directory}
+              close={() => open(null)}
+            />
+          ) : null}
+        </Modal.Content>
+      </Modal>
     </>
   );
 }
@@ -226,7 +295,7 @@ function ThreadChoice({
 }) {
   const agent = useAgent(reference, (a) => ({
     provider: a.provider,
-    title: a.title,
+    title: displayTitle(a),
     model: a.model,
     last: a.lastActivityAt,
     status: a.status,
@@ -277,7 +346,7 @@ function Conversations({
     where: (a) =>
       a.workspace.id === target.workspaceId &&
       !a.background &&
-      (matches(search, a.title, a.provider, a.model) ||
+      (matches(search, displayTitle(a), a.title, a.provider, a.model) ||
         matches(search, ...Object.values(describeModel(profiles, a.provider, a.model)))),
     orderBy: ["lastActivityAt", "desc"],
   });
@@ -343,17 +412,16 @@ function Models({
   const api = usePaseo();
   const result = useQuery({
     queryKey: ["t3code", "models", host.id, provider, cwd],
-    staleTime: 60000,
+    staleTime: 0,
+    refetchOnMount: "always",
     retry: 1,
     queryFn: async () => {
       const response = await api.providers.listModels(provider, cwd ? { cwd } : undefined);
-      if (response.error) throw new Error(response.error);
-      return response.models ?? [];
+      return availableModels(response);
     },
   });
   const [expanded, expand] = useState(false);
-  const data = result.data?.length ? result.data : (entry?.models ?? []);
-  const selectable = data.filter((m) => m.isSelectable !== false);
+  const selectable = result.data ?? [];
   const curated = new Set(entry?.shownModels);
   const picked = selectable.some((m) => curated.has(m.id));
   const preferred = (m: Model) =>
@@ -370,9 +438,17 @@ function Models({
       Number(modelMatches(b, current)) - Number(modelMatches(a, current)) ||
       Number(preferred(b)) - Number(preferred(a)),
   );
-  if (!data.length && result.isPending) return <Note text="正在读取模型…" theme={theme} />;
-  if (!data.length && result.isError)
-    return <Note text={result.error.message} theme={theme} retry={() => void result.refetch()} />;
+  if (result.isPending || result.isFetching) return <Note text="正在读取模型…" theme={theme} />;
+  if (result.isError)
+    return (
+      <Note
+        text={"模型列表读取失败 · " + result.error.message}
+        theme={theme}
+        retry={() => void result.refetch()}
+      />
+    );
+  if (!entry || entry.enabled === false || entry.status !== "ready")
+    return <Note theme={theme} text="服务商尚未就绪，请刷新服务商列表" />;
   if (!shown.length)
     return (
       <Note
@@ -420,6 +496,7 @@ function Models({
 function Chooser(props: Picker) {
   const { target, host, theme, layout, composer, close, cwd } = props;
   const { provider, model } = composer.agent;
+  const [revision, refresh] = useState(0);
   const api = usePaseo();
   const toast = useToast();
   const [tab, switchTo] = useState<Tab>(target ? "模型" : "服务商");
@@ -435,19 +512,21 @@ function Chooser(props: Picker) {
     queryKey: ["t3code", "services", host.id, cwd],
 
     retry: 1,
-    staleTime: 30000,
-    queryFn: async () => {
-      const options = cwd ? { cwd } : undefined;
-      const snapshot = await api.providers.snapshot(options);
-      if (
-        snapshot.entries.some((p) => p.enabled !== false && p.status === "loading") &&
-        !snapshot.entries.some((p) => p.enabled !== false && p.status === "ready")
-      ) {
-        return api.providers.waitForReady({ ...options, timeoutMs: 8000 });
-      }
-      return snapshot;
-    },
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchInterval: (q) =>
+      discovering(q.state.data?.entries ?? []) && q.state.dataUpdateCount < 12 ? 2000 : false,
+    queryFn: () => api.providers.snapshot(cwd ? { cwd } : undefined),
   });
+  const { refetch } = catalog;
+  const resolved = catalog.data?.cwd;
+  useEffect(
+    () =>
+      api.providers.subscribe((update) => {
+        if (update.cwd === resolved) void refetch({ cancelRefetch: false });
+      }),
+    [api, refetch, resolved],
+  );
   const entries = catalog.data?.entries ?? [];
   const ready = entries.filter((p) => p.enabled !== false && p.status === "ready");
   const entry = entries.find((p) => p.provider === selected);
@@ -475,24 +554,9 @@ function Chooser(props: Picker) {
   async function apply(m: Model) {
     if (!selected) return;
     if (selected === provider && modelMatches(m, model)) return;
-    if (selected !== provider) {
-      if (target) throw new Error("已有会话不能切换服务商");
-      await composer.setProvider(selected);
-    }
-    try {
-      await composer.setModel(m.id);
-    } catch (error) {
-      if (!provider && selected) throw new Error("服务商已更换，但模型未能应用，请重新选择模型");
-      if (provider && provider !== selected) {
-        try {
-          await composer.setProvider(provider);
-          if (model) await composer.setModel(model);
-        } catch {
-          throw new Error("模型切换失败，请检查当前服务商和模型");
-        }
-      }
-      throw error;
-    }
+    if (catalog.isError || !entry || entry.enabled === false || entry.status !== "ready")
+      throw new Error("服务商暂不可用，请刷新后重试");
+    await applyModel(composer, selected, m.id);
     toast.show("已切换到 " + (m.label || m.id));
   }
   return (
@@ -502,8 +566,8 @@ function Chooser(props: Picker) {
         gap: 10,
         flexShrink: 1,
         minHeight: 0,
-        maxHeight: layout.compact ? 466 : 452,
-        paddingHorizontal: !target && layout.compact ? 0 : 12,
+        ...(target ? { maxHeight: layout.compact ? 410 : 452 } : { flex: 1 }),
+        paddingHorizontal: 12,
       }}
     >
       <View style={[row, { gap: 2, padding: 3, borderRadius: 11, backgroundColor: c.surface1 }]}>
@@ -593,14 +657,33 @@ function Chooser(props: Picker) {
               ? entry?.label || selected || "先选择服务商"
               : tab === "会话"
                 ? "当前工作区"
-                : "选择服务商，再选模型"}
+                : cwd
+                  ? "选择服务商，再选模型"
+                  : "主机范围 · 选择服务商"}
         </Text>
-        {tab === "模型" && entry?.models?.some((m) => m.isSelectable !== false) ? (
-          <Text style={{ color: c.foregroundMuted, fontSize: sm }}>
-            {entry.models.filter((m) => m.isSelectable !== false).length} 个模型
-          </Text>
+        {tab !== "会话" ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="刷新服务商与模型"
+            testID="t3-refresh"
+            hitSlop={5}
+            disabled={busy || catalog.isFetching}
+            onPress={() => {
+              refresh((n) => n + 1);
+              void catalog.refetch();
+            }}
+            style={[row, { minHeight: layout.compact ? 38 : 30 }]}
+          >
+            <Text style={{ color: c.foregroundMuted, fontSize: sm }}>
+              {discovering(entries) ? "发现中…" : catalog.isFetching ? "刷新中…" : "刷新"}
+            </Text>
+            <Icon name="RefreshCw" size={14} color={c.accent} />
+          </Pressable>
         ) : null}
       </View>
+      {!target && !cwd && tab === "模型" ? (
+        <Text style={{ color: c.statusWarning, fontSize: sm }}>未获得项目目录，显示主机模型</Text>
+      ) : null}
       <ScrollView
         key={tab}
         nestedScrollEnabled
@@ -608,7 +691,7 @@ function Chooser(props: Picker) {
         style={{
           flexShrink: 1,
           minHeight: 0,
-          height: !target && layout.compact ? 220 : layout.compact ? 266 : 260,
+          ...(target ? { height: layout.compact ? 224 : 260 } : { flex: 1 }),
         }}
         contentContainerStyle={{ gap: 3, paddingBottom: 3 }}
       >
@@ -641,8 +724,8 @@ function Chooser(props: Picker) {
                 provider={s.provider}
                 title={s.label || s.provider}
                 detail={s.description}
-                selected={s.provider === provider}
-                tail={s.models?.length ? s.models.length + " 个模型" : undefined}
+                selected={s.provider === selected}
+                tail={s.provider === provider ? "当前" : undefined}
                 disabled={busy}
                 onPress={() => {
                   preview(s.provider);
@@ -653,19 +736,33 @@ function Chooser(props: Picker) {
           ) : (
             <Note
               theme={theme}
-              text={term ? "没有匹配的服务商" : "暂无就绪的服务商"}
+              text={
+                term
+                  ? "没有匹配的服务商"
+                  : discovering(entries)
+                    ? "正在发现服务商…"
+                    : "暂无就绪的服务商"
+              }
               retry={() => void catalog.refetch()}
             />
           )
+        ) : catalog.isError ? (
+          <Note theme={theme} text="服务商读取失败" retry={() => void catalog.refetch()} />
         ) : selected ? (
           <Models
             {...props}
-            key={selected}
+            key={selected + "/" + revision}
             provider={selected}
             current={selected === provider ? model : null}
             search={term}
             entry={entry}
-            busy={busy}
+            busy={
+              busy ||
+              catalog.isFetching ||
+              !entry ||
+              entry.status !== "ready" ||
+              entry.enabled === false
+            }
             choose={(m) => void perform(() => apply(m))}
           />
         ) : (

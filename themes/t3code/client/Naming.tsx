@@ -4,6 +4,7 @@ import {
   getPaseoClient,
   useWorkspace,
   useNewWorkspace,
+  useProjects,
   type PluginNewWorkspaceItemProps,
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
@@ -15,7 +16,24 @@ function problem(error: unknown) {
   return error instanceof Error ? error.message : "未能保存名称，请重试";
 }
 
-export function WorkspaceName({ theme, layout }: PluginNewWorkspaceItemProps) {
+import { ProjectScope } from "./scope";
+export function WorkspaceName({
+  visible,
+  ...props
+}: PluginNewWorkspaceItemProps & { visible: boolean }) {
+  const setup = useNewWorkspace();
+  const [project] = useProjects({
+    hosts: [setup.host.id],
+    where: (p) => p.ref.id === setup.project?.id,
+  });
+  return (
+    <>
+      {project ? <ProjectScope reference={project} /> : null}
+      {visible ? <Field {...props} /> : null}
+    </>
+  );
+}
+function Field({ theme, layout }: PluginNewWorkspaceItemProps) {
   const setup = useNewWorkspace();
   const c = theme.colors;
   const value = setup.metadata[titleKey];

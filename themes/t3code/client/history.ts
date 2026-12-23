@@ -15,6 +15,7 @@ export interface FileChange {
   label: string;
   lines: EditLine[];
   clipped: boolean;
+  incomplete: boolean;
   added: number;
   removed: number;
   previous?: string;
@@ -35,6 +36,12 @@ export interface Turn {
 
 const MAX_LINES = 300;
 const MAX_CHARS = 1000;
+function lineCount(text: string) {
+  if (!text) return 0;
+  let count = text.endsWith("\n") ? 0 : 1;
+  for (const char of text) if (char === "\n") count++;
+  return count;
+}
 function split(text: string) {
   return text
     ? text
@@ -55,6 +62,7 @@ function file(id: string, label: string, lines: EditLine[], partial = false): Fi
     label,
     lines: visible,
     clipped: partial || lines.length > MAX_LINES || visible.some((l) => l.truncated),
+    incomplete: partial,
     added: visible.filter((l) => l.kind === "add").length,
     removed: visible.filter((l) => l.kind === "remove").length,
   };
@@ -105,11 +113,17 @@ function patch(text: string, id: string, fallback: string) {
     right = "",
     inHunk = false,
     partial = false;
+  let added = 0,
+    removed = 0,
+    clipped = false;
   let operation: FileChange["operation"];
   let lines: EditLine[] = [];
   function flush() {
     if (lines.some((l) => l.kind !== "header") || operation) {
       const change = file(id + "/" + result.length, right || left || fallback, lines, partial);
+      change.added = added;
+      change.removed = removed;
+      change.clipped ||= clipped;
       if (left && right && left !== right) change.previous = left;
       if (operation) change.operation = operation;
       result.push(change);
@@ -117,7 +131,8 @@ function patch(text: string, id: string, fallback: string) {
     left = right = "";
     lines = [];
     before = after = operation = undefined;
-    inHunk = partial = false;
+    added = removed = 0;
+    clipped = inHunk = partial = false;
   }
   for (let i = 0; i < rows.length; i++) {
     const line = rows[i];
@@ -178,13 +193,15 @@ function patch(text: string, id: string, fallback: string) {
       oldRemaining = Number(coords?.[2] ?? 1);
       newRemaining = Number(coords?.[4] ?? 1);
       inHunk = true;
-      lines.push({ kind: "header", text: line });
+      if (lines.length < MAX_LINES) lines.push({ kind: "header", text: line });
+      else clipped = true;
       continue;
     }
     if (/^\.\.\.\[(?:truncated(?: \d+ chars)?|\d+ more files omitted)\]/.test(line)) {
       partial = true;
       const last = lines.at(-1);
-      if (last && last.kind !== "header" && line.includes("truncated")) last.truncated = true;
+      if (!clipped && last && last.kind !== "header" && line.includes("truncated"))
+        last.truncated = true;
       continue;
     }
     if (!inHunk && operation === "create" && line.startsWith("+")) {
@@ -204,7 +221,9 @@ function patch(text: string, id: string, fallback: string) {
         line: kind === "remove" ? before : after,
         oldPath: kind === "remove" && left ? left : undefined,
       });
-    } else partial = true;
+    } else clipped = true;
+    if (kind === "add") added++;
+    if (kind === "remove") removed++;
     if (kind !== "add" && before != null) {
       before++;
       oldRemaining--;
@@ -235,11 +254,24 @@ function changes(item: Tool, id: string): FileChange[] {
     const files = patch(d.unifiedDiff, id, d.filePath);
     if (files.length) return files;
   }
+  const oldText = d.oldString ?? "",
+    newText = d.newString ?? "";
+  const removed = lineCount(oldText),
+    added = lineCount(newText);
+  if (!removed && !added) return [];
+  // Keep examples of both sides even when either half alone exceeds the preview.
+  const oldLimit = Math.min(removed, Math.max(MAX_LINES / 2, MAX_LINES - added));
   const lines: EditLine[] = [
-    ...split(d.oldString ?? "").map((text) => ({ kind: "remove" as const, text })),
-    ...split(d.newString ?? "").map((text) => ({ kind: "add" as const, text })),
+    ...split(oldText)
+      .slice(0, oldLimit)
+      .map((text) => ({ kind: "remove" as const, text })),
+    ...split(newText)
+      .slice(0, MAX_LINES - oldLimit)
+      .map((text) => ({ kind: "add" as const, text })),
   ];
-  return lines.length ? [file(id, d.filePath, lines)] : [];
+  const change = file(id, d.filePath, lines);
+  change.clipped ||= removed + added > MAX_LINES;
+  return [{ ...change, removed, added }];
 }
 
 function describe(item: Tool, id: string): Step {
