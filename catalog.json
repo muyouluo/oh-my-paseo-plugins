@@ -16,6 +16,14 @@
       "summary": "For invited Windows users with the LevelTeam 0.2.1 companion and a linked workspace. Use /levelteam to search approved notes locally, sync updates and check review status. Chinese interface.",
       "summaryZh": "仅供已获邀请并安装 LevelTeam 0.2.1 成员工具的 Windows 用户使用。在绑定的工作区输入 /levelteam，可本地搜索已审核经验、同步更新和查看送审状态。",
       "preview": "preview.png"
+    },
+    {
+      "id": "private-relay",
+      "name": "远程中继",
+      "path": "private-relay/plugin",
+      "summary": "Join an invitation-only Paseo relay. Requires a compatible gateway, a host password and an invitation. Chinese interface.",
+      "summaryZh": "通过一次性邀请接入私人中继。需管理员先部署网关，成员设置主机密码并获取邀请。",
+      "preview": "preview.png"
     }
   ]
 }

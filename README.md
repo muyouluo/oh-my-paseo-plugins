@@ -4,6 +4,7 @@
 | --- | --- |
 | [Antigravity](themes/antigravity) | `github:muyouluo/oh-my-paseo-plugins:themes/antigravity` |
 | [LevelTeam 团队经验](tools/levelteam)（需成员工具与邀请） | `github:muyouluo/oh-my-paseo-plugins:tools/levelteam` |
+| [远程中继](private-relay)（需网关与邀请） | `github:muyouluo/oh-my-paseo-plugins:private-relay/plugin` |
 
 ## 维护
 

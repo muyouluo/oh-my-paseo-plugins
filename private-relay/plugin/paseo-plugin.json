@@ -1,0 +1,7 @@
+{
+  "id": "private-relay",
+  "name": "远程中继",
+  "description": "通过一次性邀请接入私人中继，手机只配对自己的电脑。",
+  "media": ["preview.png"],
+  "requirements": { "paseo": ">=0.21.1" }
+}

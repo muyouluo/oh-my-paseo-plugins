@@ -1,0 +1,5 @@
+{
+  "OMP_RELAY_HOST": "relay.example.com",
+  "OMP_RELAY_REGION": "your-ecs-region",
+  "OMP_RELAY_SITE_SHA256": "replace-with-reviewed-site-sha256"
+}

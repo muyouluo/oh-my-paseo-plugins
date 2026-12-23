@@ -1,0 +1,28 @@
+location @omp_members {
+        access_log off;
+        limit_req zone=omp_ws burst=48 nodelay;
+        proxy_pass http://127.0.0.1:4319;
+        proxy_http_version 1.1;
+        proxy_set_header Host localhost;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Cookie "";
+        proxy_set_header X-Paseo-Rerouted "";
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+    }
+
+    location ~ ^/omp-relay/v1/(check|activate)$ {
+        access_log off;
+        limit_req zone=omp_join burst=6 nodelay;
+        client_max_body_size 512;
+        client_body_timeout 8s;
+        proxy_http_version 1.1;
+        proxy_pass http://127.0.0.1:4319;
+        proxy_set_header Host localhost;
+        proxy_set_header Authorization "";
+        proxy_set_header Cookie "";
+        proxy_set_header Connection close;
+    }
