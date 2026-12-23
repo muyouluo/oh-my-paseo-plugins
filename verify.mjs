@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import assert from "node:assert/strict";
+import { reviewTarget, appendQuote, undoQuote } from "./themes/t3code/client/session.ts";
+import { activity, needsAttention, workspaceApproval } from "./themes/t3code/client/status.ts";
 import { citation, projectHistory } from "./themes/t3code/client/history.ts";
 
 const read = (path) => JSON.parse(fs.readFileSync(new URL(path, import.meta.url), "utf8"));
@@ -97,16 +99,154 @@ function verifyReview() {
       ["Second", 2],
     ],
   );
-  const [step] = turns[0].steps;
+  const [step] = turns[0].changes;
   assert.deepEqual(
     step.lines.map((l) => l.line),
     [undefined, 6, 5, 7, 8, undefined, 20, 24],
   );
   assert.equal(citation(step.label, step.lines[2]), "src/main.ts:5（修改前）\n> old");
   assert.equal(citation(step.label, step.lines[3]), "src/main.ts:7\n> new");
-  assert.equal(turns[1].steps[0].lines, undefined);
-  assert.equal(citation("b", turns[1].steps[1].lines[1]), "b\n> b");
+  assert.equal(turns[1].changes.length, 1);
+  assert.equal(citation("b", turns[1].changes[0].lines[1]), "b\n> b");
+  function tool(seqStart, turnId, detail) {
+    return {
+      seqStart,
+      turnId,
+      item: { ...edit, detail: { type: "edit", filePath: "alpha.txt", ...detail } },
+    };
+  }
+  const multi = [
+    "diff --git a/alpha.txt b/alpha.txt",
+    "--- a/alpha.txt",
+    "+++ b/alpha.txt",
+    "@@ -1 +1 @@",
+    "-old",
+    "+new",
+    "",
+    "diff --git a/beta.txt b/beta.txt",
+    "--- a/beta.txt",
+    "+++ b/beta.txt",
+    "@@ -7 +7 @@",
+    "-small",
+    "+large",
+  ].join("\n");
+  const [first, second] = projectHistory({
+    epoch: "one",
+    entries: [
+      { seqStart: 0, turnId: "A", item: { type: "user_message", text: "initial" } },
+      tool(1, "A", { unifiedDiff: multi }),
+      { seqStart: 2, turnId: "A", item: { type: "user_message", text: "steer" } },
+      { seqStart: 3, turnId: "B", item: { type: "user_message", text: "follow" } },
+      tool(4, "B", { newString: "abc\ndef\n", filePath: "new.ts" }),
+      tool(5, "A", { unifiedDiff: "@@\n-x\n+y", filePath: "late.ts" }),
+    ],
+  });
+  assert.equal(first.steps.length, 2);
+  assert.deepEqual(
+    first.changes.map((f) => f.label),
+    ["alpha.txt", "beta.txt", "late.ts"],
+  );
+  assert.equal(first.changes[1].lines.length, 3);
+  assert.equal(citation(first.changes[1].label, first.changes[1].lines[2]), "beta.txt:7\n> large");
+  assert.equal(citation("late.ts", first.changes[2].lines.at(-1)), "late.ts\n> y");
+  assert.equal(second.changes[0].lines.length, 2);
+  assert.notEqual(first.changes[0].id, second.changes[0].id);
+  const [extra] = projectHistory({
+    entries: [
+      tool(1, "A", {
+        unifiedDiff:
+          "diff --git a/old file.ts b/new file.ts\n--- a/old file.ts\n+++ b/new file.ts\n@@ -1 +3 @@\n-before\n+after",
+      }),
+      tool(2, "A", { oldString: "gone" }),
+      tool(3, "A", { newString: "x".repeat(3500) }),
+      tool(4, "A", { unifiedDiff: "@@ -1 +1 @@\n--- old\n+++ new" }),
+    ],
+  });
+  assert.equal(
+    citation(extra.changes[0].label, extra.changes[0].lines[1]),
+    "old file.ts:1（修改前）\n> before",
+  );
+  assert.equal(
+    citation(extra.changes[0].label, extra.changes[0].lines[2]),
+    "new file.ts:3\n> after",
+  );
+  assert.equal(extra.changes[1].lines[0].kind, "remove");
+  assert.match(citation("long", extra.changes[2].lines[0]), /已截断/);
+  assert.equal(extra.changes[3].lines[2].text, "++ new");
+  const plain = projectHistory({
+    entries: [
+      tool(1, "F", {
+        unifiedDiff:
+          "--- a/one\n+++ b/one\n@@ -1 +1 @@\n-a\n+b\n--- a/two\n+++ b/two\n@@ -8 +9 @@\n-x\n+y",
+      }),
+    ],
+  });
+  assert.deepEqual(
+    plain[0].changes.map((f) => [f.label, f.added, f.removed]),
+    [
+      ["one", 1, 1],
+      ["two", 1, 1],
+    ],
+  );
+  const scheduled = projectHistory({
+    entries: [
+      { seqStart: 0, item: { type: "user_message", text: "user" } },
+      tool(1, undefined, { newString: "A" }),
+      {
+        seqStart: 2,
+        item: {
+          type: "tool_call",
+          name: "heartbeat",
+          callId: "trigger",
+          status: "completed",
+          detail: { type: "unknown" },
+        },
+      },
+      tool(3, undefined, { newString: "B" }),
+    ],
+  });
+  assert.deepEqual(
+    scheduled.map((t) => t.changes.length),
+    [1, 1],
+  );
 }
 
+function verifySession() {
+  const first = reviewTarget(null, "B", 1, "A");
+  assert.equal(first.agentId, "B");
+  assert.equal(reviewTarget(first, "B", 1, "A"), first);
+  const switched = reviewTarget(first, "B", 1, "C");
+  assert.equal(switched.agentId, "C");
+  assert.equal(reviewTarget(switched, "B", 1, null).agentId, "C");
+  assert.equal(reviewTarget(switched, "B", 2, "C").agentId, "B");
+  const addition = appendQuote("draft", "file:1\n> code");
+  assert.equal(undoQuote("draft" + addition.text + "more", addition), "draftmore");
+  assert.equal(undoQuote("draft\nmodified", addition), null);
+}
+verifySession();
+function verifyActivity() {
+  const read = { status: "error", requiresAttention: false, backgroundWork: { count: 0 } };
+  assert.equal(activity(read, true), "done");
+  assert.equal(needsAttention(activity(read, true)), false);
+  assert.equal(
+    activity(
+      { ...read, status: "running", requiresAttention: true, attentionReason: "error" },
+      true,
+    ),
+    "error",
+  );
+  assert.equal(
+    activity({ ...read, status: "running", attentionReason: "permission" }, true),
+    "permission",
+  );
+  assert.equal(activity({ ...read, status: "running" }, false), "offline");
+  assert.equal(workspaceApproval("needs_input", true), true);
+  assert.equal(workspaceApproval("needs_input", false), false);
+  assert.equal(
+    activity({ ...read, status: "idle", backgroundWork: { count: 1 } }, true),
+    "waiting",
+  );
+}
+verifyActivity();
 verifyReview();
 console.log("Catalog, themes and review passed");

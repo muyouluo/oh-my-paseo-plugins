@@ -1,11 +1,11 @@
 {
   "id": "t3code",
   "name": "T3 Code",
-  "description": "Switch between project conversations, review edits by turn and quote code into the original draft. Choose T3 Code in Settings → Sidebar. Includes light and dark themes. Chinese interface.",
+  "description": "Find pending approvals, preview edits in chat and append selected lines to the original draft with undo. Choose T3 Code in Settings → Sidebar. Includes light and dark themes. Chinese interface.",
   "translations": {
     "zh-CN": {
       "name": "T3 Code",
-      "description": "在「设置 → 侧栏」选择 T3 Code，按项目和状态找会话，在原对话旁逐轮审阅改动，点代码行引用到草稿。另附浅色和深色主题。"
+      "description": "在「设置 → 侧栏」选择 T3 Code，按项目和审批状态找会话。在对话中预览改动，选中多行代码追加到原草稿，支持撤销。附深浅两套主题。"
     }
   },
   "media": ["light.png", "dark.png"],
