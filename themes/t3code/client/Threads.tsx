@@ -1,3 +1,4 @@
+import { Rename } from "./Naming";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
@@ -18,6 +19,9 @@ import { Icon, ProjectIcon, ProviderIcon, FlatList, TextInput } from "@getpaseo/
 import { ApprovalWatch, type Requests } from "./approvals";
 import { activity, needsAttention, timestamp, workspaceApproval } from "./status";
 
+function touch(view: PluginSidebarViewProps) {
+  return view.layout.compact || view.layout.platform !== "web";
+}
 const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
 const flex = { flex: 1, minWidth: 0 };
 const filters = ["全部", "运行中", "待处理"] as const;
@@ -78,7 +82,7 @@ function Conversation({
       style={({ pressed }) => [
         row,
         {
-          minHeight: view.layout.compact ? 44 : 35,
+          minHeight: touch(view) ? 44 : 35,
           borderRadius: 8,
           paddingRight: 10,
           paddingLeft: 26,
@@ -147,6 +151,7 @@ function Conversation({
 }
 
 function Workspace({
+  rename,
   reference,
   view,
   online,
@@ -156,6 +161,7 @@ function Workspace({
   view: PluginSidebarViewProps;
   online: boolean;
   unresolved: boolean;
+  rename: (ref: WorkspaceRef) => void;
 }) {
   const workspace = useWorkspace(reference, (w) => ({
     name: w.name,
@@ -168,7 +174,7 @@ function Workspace({
   const name = workspace.title || workspace.name;
   const current = view.active.workspace?.key === reference.key && !view.active.agent;
   return (
-    <View>
+    <View style={[row, { gap: 0 }]}>
       <Pressable
         accessibilityRole="button"
         onPress={() => view.navigation.openWorkspace(reference)}
@@ -176,9 +182,10 @@ function Workspace({
         accessibilityState={{ selected: current }}
         style={[
           row,
+          flex,
           {
             paddingHorizontal: 10,
-            minHeight: view.layout.compact ? 44 : 30,
+            minHeight: touch(view) ? 44 : 30,
             borderRadius: 7,
             backgroundColor: current ? c.accent + "17" : "transparent",
           },
@@ -217,6 +224,28 @@ function Workspace({
           </View>
         ) : null}
       </Pressable>
+      <Pressable
+        testID="t3-rename"
+        accessibilityRole="button"
+        accessibilityLabel={"重命名工作区 " + name}
+        disabled={!online}
+        onPress={() => rename(reference)}
+        style={({ pressed }) => ({
+          width: touch(view) ? 44 : 32,
+          minHeight: touch(view) ? 44 : 32,
+          alignItems: "center",
+          justifyContent: "center",
+          borderRadius: 8,
+          backgroundColor: pressed ? c.surface2 : "transparent",
+          opacity: online ? 1 : 0.4,
+        })}
+      >
+        <Icon
+          name="Pencil"
+          color={current ? c.accent : c.foregroundMuted}
+          size={touch(view) ? 16 : 14}
+        />
+      </Pressable>
     </View>
   );
 }
@@ -245,7 +274,7 @@ function Project({
           aria-expanded={expanded}
           accessibilityState={{ expanded }}
           onPress={expand}
-          style={[row, flex, { minHeight: view.layout.compact ? 44 : 36, paddingLeft: 9 }]}
+          style={[row, flex, { minHeight: touch(view) ? 44 : 36, paddingLeft: 9 }]}
         >
           <ProjectIcon project={reference} size={19} />
           <Text
@@ -275,7 +304,7 @@ function Project({
           accessibilityRole="button"
           accessibilityLabel={"在 " + project.displayName + " 新建工作区"}
           onPress={() => view.navigation.openProject(reference)}
-          style={{ padding: view.layout.compact ? 14 : 8 }}
+          style={{ padding: touch(view) ? 14 : 8 }}
         >
           <Icon name="Plus" size={16} color={c.foregroundMuted} />
         </Pressable>
@@ -286,6 +315,7 @@ function Project({
 
 export function Threads(view: PluginSidebarViewProps) {
   const { colors: c, fontSize } = view.theme;
+  const [editing, rename] = useState<WorkspaceRef | null>(null);
   const [term, setTerm] = useState("");
   const [filter, setFilter] = useState<Filter>("全部");
   const hosts = useHosts();
@@ -432,6 +462,7 @@ export function Threads(view: PluginSidebarViewProps) {
     if (item.kind === "workspace")
       return (
         <Workspace
+          rename={rename}
           reference={item.ref}
           view={view}
           online={item.online}
@@ -449,80 +480,92 @@ export function Threads(view: PluginSidebarViewProps) {
       {approvals.map((workspace) => (
         <ApprovalWatch key={workspace.key} workspace={workspace} publish={publish} />
       ))}
-      <View
-        style={[
-          row,
-          {
-            borderRadius: 10,
-            backgroundColor: c.surface1,
-            borderColor: c.border,
-            borderWidth: 1,
-            height: view.layout.compact ? 44 : 36,
-            paddingHorizontal: 10,
-          },
-        ]}
-      >
-        <Icon name="Search" size={16} color={c.foregroundMuted} />
-        <TextInput
-          style={[flex, { fontSize: fontSize?.base ?? 14, color: c.foreground, padding: 0 }]}
-          value={term}
-          onChangeText={(value) => {
-            setTerm(value);
-            setResults(new Set());
-          }}
-          placeholder="搜索项目或会话"
-          placeholderTextColor={c.foregroundMuted}
-          accessibilityLabel="搜索项目或会话"
+      {editing ? (
+        <Rename
+          key={editing.key}
+          target={editing}
+          online={online(editing.hostId)}
+          theme={view.theme}
+          finish={() => rename(null)}
         />
-        {term ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="清空搜索"
-            hitSlop={10}
-            onPress={() => {
-              setTerm("");
-              setResults(new Set());
-            }}
-          >
-            <Icon name="X" size={16} color={c.foregroundMuted} />
-          </Pressable>
-        ) : null}
-      </View>
-      <View style={[row, { gap: 3 }]}>
-        {filters.map((label, i) => (
-          <Pressable
-            key={label}
-            onPress={() => {
-              setFilter(label);
-              setResults(new Set());
-            }}
-            accessibilityRole="button"
-            aria-selected={filter === label}
-            accessibilityState={{ selected: filter === label }}
+      ) : (
+        <>
+          <View
             style={[
-              flex,
+              row,
               {
-                alignItems: "center",
-                minHeight: view.layout.compact ? 44 : 30,
-                justifyContent: "center",
-                borderRadius: 8,
-                backgroundColor: label === filter ? c.accent + "20" : "transparent",
+                borderRadius: 10,
+                backgroundColor: c.surface1,
+                borderColor: c.border,
+                borderWidth: 1,
+                height: touch(view) ? 44 : 36,
+                paddingHorizontal: 10,
               },
             ]}
           >
-            <Text
-              style={{
-                color: label === filter ? c.accent : c.foregroundMuted,
-                fontSize: fontSize?.sm ?? 12,
-                fontWeight: "500",
+            <Icon name="Search" size={16} color={c.foregroundMuted} />
+            <TextInput
+              style={[flex, { fontSize: fontSize?.base ?? 14, color: c.foreground, padding: 0 }]}
+              value={term}
+              onChangeText={(value) => {
+                setTerm(value);
+                setResults(new Set());
               }}
-            >
-              {label}
-              {counts[i] ? "  " + counts[i] : ""}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
+              placeholder="搜索项目或会话"
+              placeholderTextColor={c.foregroundMuted}
+              accessibilityLabel="搜索项目或会话"
+            />
+            {term ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="清空搜索"
+                hitSlop={10}
+                onPress={() => {
+                  setTerm("");
+                  setResults(new Set());
+                }}
+              >
+                <Icon name="X" size={16} color={c.foregroundMuted} />
+              </Pressable>
+            ) : null}
+          </View>
+          <View style={[row, { gap: 3 }]}>
+            {filters.map((label, i) => (
+              <Pressable
+                key={label}
+                onPress={() => {
+                  setFilter(label);
+                  setResults(new Set());
+                }}
+                accessibilityRole="button"
+                aria-selected={filter === label}
+                accessibilityState={{ selected: filter === label }}
+                style={[
+                  flex,
+                  {
+                    alignItems: "center",
+                    minHeight: touch(view) ? 44 : 30,
+                    justifyContent: "center",
+                    borderRadius: 8,
+                    backgroundColor: label === filter ? c.accent + "20" : "transparent",
+                  },
+                ]}
+              >
+                <Text
+                  style={{
+                    color: label === filter ? c.accent : c.foregroundMuted,
+                    fontSize: fontSize?.sm ?? 12,
+                    fontWeight: "500",
+                  }}
+                >
+                  {label}
+                  {counts[i] ? "  " + counts[i] : ""}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </>
+      )}
 
       <FlatList
         data={rows}

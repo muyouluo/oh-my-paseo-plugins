@@ -1,3 +1,5 @@
+import { SwitchPill, DraftChoice } from "./client/Switcher";
+import { WorkspaceName } from "./client/Naming";
 import { z } from "zod";
 import { useSyncExternalStore } from "react";
 import type { PluginClientContext, PluginChatFooterItemProps } from "@getpaseo/plugin/client";
@@ -15,6 +17,13 @@ export default function register(client: PluginClientContext) {
   }
   const cleanup = [
     palettes(client),
+    client.addComposerPillItem({
+      id: "switch",
+      title: "切换会话或模型",
+      Component: (props) => <SwitchPill {...props} client={client} />,
+    }),
+    client.addComposerItem({ id: "choose", Component: DraftChoice }),
+    client.addNewWorkspaceItem({ id: "name", Component: WorkspaceName }),
     client.addSidebarView({
       id: "threads",
       title: "T3 Code",

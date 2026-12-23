@@ -1,3 +1,4 @@
+import { namedRequest, titleKey } from "./themes/t3code/shared/naming.ts";
 import fs from "node:fs";
 import assert from "node:assert/strict";
 import { reviewTarget, appendQuote, undoQuote } from "./themes/t3code/client/session.ts";
@@ -292,6 +293,36 @@ function verifyActivity() {
     "waiting",
   );
 }
+function verifyWorkspaceNaming() {
+  const source = {
+    kind: "worktree",
+    cwd: "/app",
+    action: "branch-off",
+    branchName: "feature/demo",
+  };
+  const original = { source, metadata: { "other.foo": 42 }, title: "from host" };
+  assert.equal(namedRequest(original), undefined);
+  assert.equal(namedRequest({ source }), undefined);
+  assert.equal(namedRequest({ source, metadata: { [titleKey]: false } }), undefined);
+  const request = Object.freeze({
+    ...original,
+    metadata: Object.freeze({ ...original.metadata, [titleKey]: "  移动端 · 滚动体验  " }),
+  });
+  const result = namedRequest(request);
+  assert.deepEqual(result, { ...original, title: "移动端 · 滚动体验" });
+  assert.equal(result.source, source);
+  assert.equal(namedRequest(result), undefined);
+  assert.deepEqual(
+    namedRequest({ ...original, metadata: { ...original.metadata, [titleKey]: "    " } }),
+    original,
+  );
+  assert.deepEqual(namedRequest({ source, metadata: { [titleKey]: "测试" } }), {
+    source,
+    metadata: {},
+    title: "测试",
+  });
+}
+verifyWorkspaceNaming();
 verifyActivity();
 verifyReview();
 console.log("Catalog, themes and review passed");

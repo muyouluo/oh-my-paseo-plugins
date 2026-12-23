@@ -13,8 +13,8 @@
       "id": "t3code",
       "name": "T3 Code",
       "path": "themes/t3code",
-      "summary": "Find pending approvals, review changes by turn in chat and quote both sides of an edit in the original draft. Choose T3 Code in Settings → Sidebar. Includes light and dark themes.",
-      "summaryZh": "在「设置 → 侧栏」选择 T3 Code，按项目查找会话和待办审批。在对话中逐轮审阅改动，一次选中修改前后的代码，引用到原草稿并可撤销。含深浅两套主题。",
+      "summary": "Name workspaces on creation, switch agents and models, and review edits in chat. Choose T3 Code in Settings → Sidebar. Includes themes and a host hook for workspace names.",
+      "summaryZh": "在「设置 → 侧边栏」选择 T3 Code。支持工作区命名与改名、会话与模型切换、逐轮审阅和代码引用。含深浅主题和主机端工作区命名钩子。",
       "preview": "dark.png"
     },
     {
