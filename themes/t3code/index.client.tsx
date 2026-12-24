@@ -11,8 +11,9 @@ import {
 } from "@getpaseo/plugin/client";
 import { useSyncExternalStore } from "react";
 import type { PluginClientContext, PluginChatFooterItemProps } from "@getpaseo/plugin/client";
-import palettes from "./client/palettes";
+import palettes, { isGlass } from "./client/palettes";
 import { useSessionHeader } from "./client/TabActions";
+import { useGlass } from "./client/web";
 import { Threads } from "./client/Threads";
 import { ComposerPill } from "@getpaseo/plugin/client/ui";
 import { archives } from "./client/archiveWindow";
@@ -29,6 +30,7 @@ export default function register(client: PluginClientContext) {
     return active && state.status === "ready" ? state.values : null;
   }
   function Display(props: PluginSurfaceProps) {
+    useGlass(isGlass(props.theme.colors), props.layout.compact);
     const active = useSyncExternalStore(subscribe, enabled);
     return (
       <Preferences
@@ -45,6 +47,7 @@ export default function register(client: PluginClientContext) {
   }
   function Pill(props: PluginComposerPillItemProps) {
     const flags = useFeatures();
+    useGlass(isGlass(props.theme.colors), props.layout.compact);
     useSessionHeader(client, props, !!flags);
     return flags?.switcher &&
       (props.layout.compact || props.layout.platform !== "web" || flags.desktopPill) ? (
@@ -71,6 +74,7 @@ export default function register(client: PluginClientContext) {
     return null;
   }
   function Draft(props: PluginComposerItemProps) {
+    useGlass(isGlass(props.theme.colors), props.layout.compact);
     const flags = useFeatures();
     return flags && (flags.starter || flags.switcher) ? (
       <DraftChoice {...props} starter={flags.starter} switcher={flags.switcher} />
@@ -114,7 +118,10 @@ export default function register(client: PluginClientContext) {
       id: "threads",
       title: "T3 Code",
       description: "按项目切换会话，筛选运行中和待处理任务。在对话末尾审阅代码。",
-      Component: Threads,
+      Component: function ThreadGlass(props) {
+        useGlass(isGlass(props.theme.colors), props.layout.compact);
+        return <Threads {...props} />;
+      },
     }),
     client.addChatFooterItem({ id: "changes", Component: Footer }),
     client.addAgentPanel({

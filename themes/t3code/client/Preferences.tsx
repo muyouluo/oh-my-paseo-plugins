@@ -1,3 +1,4 @@
+import { useWallpaperPrefs } from "./web";
 import { useRef, useState } from "react";
 import { defineSettings } from "@getpaseo/plugin";
 import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
@@ -118,6 +119,7 @@ export function Preferences({ theme, active, selectView }: PluginSurfaceProps & 
   const [switching, setSwitching] = useState(false);
   const [confirmClear, setConfirmClear] = useState<string | null>(null);
   const toast = useToast();
+  const wall = useWallpaperPrefs();
   const state = useSettings(preferences);
   const history = useSettings(progress);
   async function changeView(value: boolean) {
@@ -163,6 +165,73 @@ export function Preferences({ theme, active, selectView }: PluginSurfaceProps & 
     );
   return (
     <View style={{ gap: 6 }}>
+      {wall && (
+        <SettingsSection title="Glass · 桌面与网页">
+          <SettingsCard>
+            <SettingsSwitch
+              label="光影动效"
+              hint="指针和输入焦点点亮边缘。跟随系统的减少动态效果设置。"
+              testID="glass-motion"
+              value={wall.light}
+              onValueChange={(v) => {
+                try {
+                  wall.motion(v);
+                } catch {
+                  toast.error("无法保存光影设置");
+                }
+              }}
+            />
+            <SettingsSelect<"dusk" | "aqua" | "snow" | "stone" | "custom">
+              label="背景"
+              testID="glass-background"
+              options={[
+                { value: "dusk", label: "暮蓝" },
+                { value: "aqua", label: "浅湾" },
+                { value: "snow", label: "圣诞" },
+                { value: "stone", label: "石墨灰" },
+                ...(wall.custom ? [{ value: "custom" as const, label: "我的图片" }] : []),
+              ]}
+              hint="在「设置 → 外观」选 T3 Code Glass。宽屏下生效，所有背景共用同一种玻璃。"
+              value={wall.mode}
+              onValueChange={(v) => {
+                try {
+                  wall.change(v);
+                } catch {
+                  toast.error("无法保存壁纸设置");
+                }
+              }}
+            />
+            <SettingsAction
+              testID="glass-pick"
+              label="本地图片"
+              hint="仅存于本机，建议选深色图片。支持 2 MB、1600 万像素以内的 JPG、PNG、WebP。"
+              actionLabel="选择图片"
+              onPress={() => {
+                const error = () => toast.error("图片不可用或无法保存，请换一张较小的图片");
+                try {
+                  wall.choose(error);
+                } catch {
+                  error();
+                }
+              }}
+            />
+            {wall.custom && (
+              <SettingsAction
+                testID="glass-reset"
+                label="移除已保存的图片"
+                actionLabel="移除"
+                onPress={() => {
+                  try {
+                    wall.reset();
+                  } catch {
+                    toast.error("无法清除本地壁纸");
+                  }
+                }}
+              />
+            )}
+          </SettingsCard>
+        </SettingsSection>
+      )}
       {sections.map(([section, items]) => (
         <SettingsSection title={section} key={section}>
           <SettingsCard>
@@ -220,8 +289,8 @@ export function Preferences({ theme, active, selectView }: PluginSurfaceProps & 
                   confirming
                     ? "清空后无法恢复。会话和文件不受影响。"
                     : records
-                      ? "本设备已保存 " + records + " 条标记，最多保留 300 条。"
-                      : "仅在此设备保存标记，不保存代码。"
+                    ? "本设备已保存 " + records + " 条标记，最多保留 300 条。"
+                    : "仅在此设备保存标记，不保存代码。"
                 }
                 actionLabel={confirming ? "取消" : "清空标记"}
                 disabled={!records || history.saving}
@@ -229,7 +298,7 @@ export function Preferences({ theme, active, selectView }: PluginSurfaceProps & 
                 error={
                   history.status === "error" || history.status === "invalid"
                     ? history.error
-                    : (history.saveError ?? undefined)
+                    : history.saveError ?? undefined
                 }
               />
               {confirming ? (

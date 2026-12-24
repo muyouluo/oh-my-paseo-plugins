@@ -1,18 +1,19 @@
 {
   "id": "t3code",
   "name": "T3 Code",
-  "description": "按主机浏览项目，集中查看运行中和待处理会话。分开管理会话与工作区，在对话中审阅代码改动。可选中性灰、炭灰和浅色三款主题。",
+  "description": "按主机浏览项目，集中查看运行中和待处理会话。分开管理会话与工作区，在对话中审阅代码改动。可选玻璃、中性灰、炭灰和浅色四款主题。",
   "translations": {
     "en": {
       "name": "T3 Code",
-      "description": "Browse projects by host and see running sessions and pending requests across hosts. Separate session and workspace actions, inline code review and three themes (Dark, Graphite and Light). Chinese UI."
+      "description": "Browse projects by host and see running sessions and pending requests across hosts. Separate session and workspace actions, inline code review and four themes (Glass, Dark, Graphite and Light). Chinese UI."
     },
     "zh-CN": {
+      "media": ["dark.png", "graphite.png", "light.png", "glass-zh.png"],
       "name": "T3 Code",
-      "description": "按主机浏览项目，集中查看运行中和待处理会话。分开管理会话与工作区，在对话中审阅代码改动。可选中性灰、炭灰和浅色三款主题。"
+      "description": "按主机浏览项目，集中查看运行中和待处理会话。分开管理会话与工作区，在对话中审阅代码改动。可选玻璃、中性灰、炭灰和浅色四款主题。"
     }
   },
-  "media": ["dark.png", "graphite.png", "light.png"],
+  "media": ["dark.png", "graphite.png", "light.png", "glass.png"],
   "requirements": {
     "paseo": ">=0.21.1",
     "app": ">=0.21.1"

@@ -34,6 +34,7 @@ function legible(text, bg) {
 for (const [id, canvas, sidebar, message, primary, hover, active] of [
   ["dark", "#151515", "#292929", "#252525", "#91c9b5", "#333333", "#404040"],
   ["graphite", "#191a1c", "#161719", "#2a2c30", "#80a0ca", "#212326", "#303338"],
+  ["glass", "#30333a", "#30333a", "#414b59", "#b2defa", "#393f4b", "#4a5668"],
   ["light", "#fcfcfc", "#fafafa", "#ebebed", "#1b4ed8", "#fcfcfc", "#ffffff"],
 ]) {
   const palette = themes[id];

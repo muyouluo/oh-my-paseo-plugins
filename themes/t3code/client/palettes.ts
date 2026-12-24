@@ -54,7 +54,30 @@ const dark = {
   ring: "#87bdaa",
 };
 
+// All tokens remain opaque. Native clients and unsupported layouts use this palette alone.
+const glass = {
+  background: "#30333a",
+  foreground: "#eaf0f7",
+  raised: "#353b46",
+  control: "#414a5a",
+  surface3: "#414b59",
+  surface4: "#495465",
+  sidebar: "#30333a",
+  sidebarHover: "#393f4b",
+  sidebarSelected: "#4a5668",
+  border: "#4b5566",
+  accent: "#b2defa",
+  mutedForeground: "#ced8e5",
+  foregroundExtraMuted: "#bccad9",
+  ring: "#9ed1fa",
+};
 export default function register(client: PluginClientContext) {
+  const removeGlass = client.addTheme({
+    id: "glass",
+    name: "T3 Code Glass",
+    appearance: "dark",
+    colors: glass,
+  });
   const removeLight = client.addTheme({
     id: "light",
     name: "T3 Code Light",
@@ -74,6 +97,7 @@ export default function register(client: PluginClientContext) {
     colors: graphite,
   });
   return () => {
+    removeGlass();
     removeGraphite();
     removeDark();
     removeLight();
@@ -99,7 +123,29 @@ export function accentInk(c: Colors) {
   return matches(c, graphite) ? "#87a8d1" : c.accent;
 }
 
+export function isGlass(c: Colors) {
+  return matches(c, glass);
+}
+
 export function sidebarColors(c: Colors) {
+  if (matches(c, glass))
+    return {
+      sidebar: glass.sidebar,
+      hover: glass.sidebarHover,
+      active: glass.sidebarSelected,
+      outline: "transparent",
+      field: glass.raised,
+      fieldBorder: "#56647a",
+      selectedTab: glass.sidebarSelected,
+      text: "#f4f7fe",
+      normal: "#e4ecf7",
+      detail: "#d0ddee",
+      work: glass.accent,
+      unread: "#91ebca",
+      approval: "#ffdb9e",
+      input: "#bedaff",
+      failure: "#ffbdb8",
+    };
   if (matches(c, dark))
     return {
       sidebar: dark.sidebar,
