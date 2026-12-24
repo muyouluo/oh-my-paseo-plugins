@@ -1,3 +1,4 @@
+import { ProjectIcons } from "./ProjectMark";
 import { Rename } from "./Naming";
 import { useState } from "react";
 import { SidebarRow, measure } from "./Rows";
@@ -326,21 +327,23 @@ export function Threads(view: PluginSidebarViewProps) {
           }}
         />
       )}
-      <FlatList
-        {...position}
-        getItemLayout={(_, index) => layout[index]}
-        contentContainerStyle={{ paddingBottom }}
-        data={rows}
-        keyExtractor={entryKey}
-        renderItem={render}
-        keyboardShouldPersistTaps="handled"
-        style={flex}
-        ListEmptyComponent={
-          <Text style={{ padding: 14, color: c.foregroundMuted, fontSize: fontSize?.base ?? 14 }}>
-            {query ? "没有匹配的会话" : noItems}
-          </Text>
-        }
-      />
+      <ProjectIcons>
+        <FlatList
+          {...position}
+          getItemLayout={(_, index) => layout[index]}
+          contentContainerStyle={{ paddingBottom }}
+          data={rows}
+          keyExtractor={entryKey}
+          renderItem={render}
+          keyboardShouldPersistTaps="handled"
+          style={flex}
+          ListEmptyComponent={
+            <Text style={{ padding: 14, color: c.foregroundMuted, fontSize: fontSize?.base ?? 14 }}>
+              {query ? "没有匹配的会话" : noItems}
+            </Text>
+          }
+        />
+      </ProjectIcons>
     </View>
   );
 }

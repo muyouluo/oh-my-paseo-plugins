@@ -3,6 +3,7 @@ import "./verify-archive.mjs";
 import "./verify-colors.mjs";
 import "./verify-review.mjs";
 import "./verify-switcher.mjs";
+import { choices, groupFor, groups, symbolNames } from "./themes/t3code/client/symbols.ts";
 import { projectRows, entryKey, projectHostLabel } from "./themes/t3code/client/entries.ts";
 import { applyModel, discovering, availableModels } from "./themes/t3code/client/models.ts";
 import {
@@ -378,6 +379,26 @@ function verifyWorkspaceNaming() {
 verifyWorkspaceNaming();
 verifyActivity();
 verifyReview();
+function verifyIconCatalog() {
+  const icons = groups.flatMap(({ items }) => items);
+  assert.equal(icons.length, 108);
+  assert.equal(symbolNames.size, icons.length);
+  for (const group of groups) {
+    assert.equal(choices(group, "  ").length, 18);
+    for (const [symbol, title] of group.items) {
+      assert.equal(groupFor(symbol), group);
+      assert(choices(groups[0], title).some(([name]) => name === symbol));
+    }
+  }
+  assert.equal(groupFor("Unknown"), groups[0]);
+  assert.deepEqual(choices(groups[1], "ai").map(([name]) => name), ["Bot", "Brain", "Sparkles"]);
+  assert.deepEqual(choices(groups[0], "  AI  助手 ").map(([name]) => name), ["Bot"]);
+  assert(choices(groups[0], "游戏").some(([name]) => name === "Gamepad2"));
+  assert(choices(groups[3], "GitBranch").some(([name]) => name === "GitBranch"));
+  assert.deepEqual(choices(groups[0], "没有这个图标"), []);
+}
+verifyIconCatalog();
+
 function verifyProjectListing() {
   const origin = (key, host, name, path, rank) => ({
     ref: { kind: "project", key, id: key, hostId: host },
@@ -412,6 +433,12 @@ function verifyProjectListing() {
   assert.equal(pinnedOffice[1].pinned, false);
   assert.equal(rows[0].host, "Office");
   assert.equal(rows[1].host, "Home");
+  assert.equal(rows[1].sharedIconKey, rows[2].sharedIconKey);
+  assert.equal(rows[1].sharedIconKey, rows[3].sharedIconKey);
+  assert(!rows[1].sharedIconKey.includes("Orbit"));
+  const sameId = listing([one, { ...two, ref: { ...two.ref, id: one.ref.id } }]);
+  assert.notEqual(sameId[0].sharedIconKey, sameId[1].sharedIconKey);
+  assert.equal(listing([{ ...one, name: "New title" }])[0].sharedIconKey, sameId[1].sharedIconKey);
   assert.equal(rows[1].iconKey, rows[2].iconKey);
   assert.notEqual(rows[0].iconKey, rows[1].iconKey);
   const pair = listing([one, two]);
@@ -441,6 +468,7 @@ function verifyProjectListing() {
   assert.equal(listing(all, true, "name")[0].label, "Atlas");
   assert.equal(listing([...all.slice(0, 3), { ...four, pinned: true }])[0].label, "Atlas");
   const filtered = listing([one, { ...two, visible: false }, { ...three, visible: false }, four]);
+  assert.equal(filtered[0].sharedIconKey, rows[1].sharedIconKey);
   assert.equal(entryKey(filtered[0]), entryKey(rows[1]));
   assert.equal(filtered[0].ref.key, rows[1].ref.key); // Filtering keeps the same group icon.
   assert.equal(filtered[1].label, "core/Orbit");

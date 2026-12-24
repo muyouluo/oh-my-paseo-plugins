@@ -26,6 +26,7 @@ type ProjectFields = Extra & {
   merged: boolean;
   label: string;
   iconKey: string;
+  sharedIconKey: string;
   legacyIconKey?: string;
 };
 export type ProjectEntry = ProjectFields & ({ kind: "project" } | { kind: "source" });
@@ -111,6 +112,12 @@ export function projectRows(
     const representative = members[0].ref;
     if (section.pinned) members.sort((a, b) => Number(b.pinned) - Number(a.pinned));
     const merged = members.length > 1;
+    // Sync only stable IDs. A source row edits the same icon as its header.
+    const sharedIconKey = JSON.stringify([
+      representative.hostId,
+      representative.id,
+      merged ? "group" : "project",
+    ]);
     const legacyIconKey = merge && label ? "title/" + label : undefined;
     const first = members.find((m) => m.visible);
     if (!first) continue;
@@ -125,6 +132,7 @@ export function projectRows(
       host: first.host,
       online: members.some((m) => m.visible && m.online),
       label,
+      sharedIconKey,
       iconKey: merged ? key : first.ref.key,
       legacyIconKey,
     });
@@ -144,6 +152,7 @@ export function projectRows(
           label: sourceLabels[i],
           expanded: !collapsed.has(foldKey),
           merged,
+          sharedIconKey,
           iconKey: key,
           legacyIconKey,
         });

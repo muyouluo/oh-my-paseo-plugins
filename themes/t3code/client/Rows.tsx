@@ -144,6 +144,8 @@ function Project({
             project={ref}
             label={title}
             iconKey={iconKey}
+            sharedIconKey={item.sharedIconKey}
+            host={multi ? host : ""}
             legacyIconKey={item.legacyIconKey}
             source={source}
             editing={editing}
