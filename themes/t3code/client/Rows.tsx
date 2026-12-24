@@ -279,6 +279,7 @@ function Project({
             key={iconKey}
             view={view}
             project={ref}
+            iconRevision={project?.iconRevision}
             label={title}
             iconKey={iconKey}
             sharedIconKey={item.sharedIconKey}

@@ -1,4 +1,4 @@
-// Lucide names are resolved by Paseo. Store the name, never the array position.
+// Keep the original Lucide identifiers for synced choices and English search.
 export const groups = [
   {
     title: "常用",
@@ -141,7 +141,68 @@ export const groups = [
 ] as const;
 
 const all = groups.flatMap(({ items }) => [...items]);
+export type ProjectSymbol = (typeof all)[number][0];
 export const symbolNames = new Set<string>(all.map(([name]) => name));
+export function knownSymbol(name: string): name is ProjectSymbol {
+  return symbolNames.has(name);
+}
+
+// Work from the visible name only. Match Latin words (including camelCase)
+// and Chinese phrases without reading paths, files or conversation titles.
+const suggestions: [RegExp, ProjectSymbol][] = [
+  [/小说|写作|随笔|\b(novels?|writing|fiction)\b/, "Feather"],
+  [/笔记|日记|\b(notes?|journal)\b/, "NotebookPen"],
+  [/图书|文档|知识库|\b(books?|docs?|wiki)\b/, "BookOpen"],
+  [/游戏|关卡|\b(games?|unity|unreal|godot)\b/, "Gamepad2"],
+  [/音乐|\b(music|audio)\b/, "Music"],
+  [/影视|视频|媒体|\b(media|movies?|video)\b/, "Clapperboard"],
+  [/相册|照片|\b(photos?|images?|gallery)\b/, "Image"],
+  [/设计|美术|\b(design|art|studio)\b/, "Palette"],
+  [/插件|扩展|\b(plugins?|extensions?)\b/, "Puzzle"],
+  [/\bpaseo\b/, "Blocks"],
+  [/智能体|机器人|\b(agents?|bots?|ai|llm|codex)\b/, "Bot"],
+  [/主机|服务器|\b(server|nas|backend|api)\b/, "Server"],
+  [/数据库|\b(data|database|db|sql)\b/, "Database"],
+  [/网站|网页|\b(web|website|site|frontend)\b/, "Globe"],
+  [/终端|\b(cli|shell|terminal)\b/, "Terminal"],
+  [/脚本|开发|代码|\b(scripts?|code|dev|sdk)\b/, "CodeXml"],
+  [/工具|\b(tools?|utils?)\b/, "Wrench"],
+  [/团队|\bteams?\b/, "Users"],
+  [/工作|公司|\b(work|office|business)\b/, "Briefcase"],
+  [/家庭|家居|\bhome\b/, "House"],
+];
+const abstract = [
+  "Box",
+  "Shapes",
+  "Compass",
+  "Layers",
+  "Folder",
+  "Blocks",
+  "Sparkles",
+  "Leaf",
+] as const;
+
+export function suggestedSymbol(
+  label: string,
+  iconRevision?: string | null,
+): ProjectSymbol | undefined {
+  // Paseo publishes a revision even for a negative icon lookup. Leave all
+  // other revisions to ProjectIcon, including formats from a newer host.
+  if (iconRevision && !iconRevision.startsWith("automatic:none:")) return undefined;
+  const name = label
+    .normalize("NFKC")
+    .trim()
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/_/g, " ")
+    .toLowerCase();
+  if (!name) return "Folder";
+  const match = suggestions.find(([pattern]) => pattern.test(name));
+  if (match) return match[1];
+  // Keep unrecognized projects stable across devices, sorting and filtering.
+  let hash = 0;
+  for (const char of name) hash = (Math.imul(hash, 31) + char.codePointAt(0)!) | 0;
+  return abstract[Math.abs(hash) % abstract.length];
+}
 export function groupFor(symbol: string) {
   return groups.find((group) => group.items.some(([name]) => name === symbol)) ?? groups[0];
 }

@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { Pressable, Text } from "react-native";
 import { defineSettings } from "@getpaseo/plugin";
 import { useSettings, type PluginSidebarViewProps, type ProjectRef } from "@getpaseo/plugin/client";
@@ -6,7 +6,8 @@ import { Icon, Modal, ProjectIcon, useToast } from "@getpaseo/plugin/client/ui";
 import { z } from "zod";
 import { mark, projectIcons, type Mark } from "../shared/projectIcons";
 import { SymbolPicker } from "./SymbolPicker";
-import { symbolNames } from "./symbols";
+import { knownSymbol, suggestedSymbol } from "./symbols";
+import { darkSurface, projectArtwork } from "./artwork";
 
 // This document predates sync. Never upload the whole device's overrides.
 const marks = defineSettings({
@@ -35,6 +36,7 @@ export function ProjectIcons({ children }: { children: ReactNode }) {
 type Props = {
   view: PluginSidebarViewProps;
   project: ProjectRef;
+  iconRevision?: string | null;
   label: string;
   host: string;
   iconKey: string;
@@ -47,11 +49,11 @@ type Props = {
 
 const center = { alignItems: "center", justifyContent: "center" } as const;
 
-// A merged header and its source menus share a presentation key. The actual
-// project ref is only used to draw Paseo's own icon when no override is set.
+// A merged header and its source menus share a presentation key.
 export function ProjectMark({
   view,
   project,
+  iconRevision,
   label,
   host,
   iconKey,
@@ -70,7 +72,12 @@ export function ProjectMark({
     (inherited && !saved?.defaults.includes(iconKey) ? inherited : undefined);
   const synced = shared.status === "ready" ? shared.values.icons[sharedIconKey] : undefined;
   const current = synced === undefined ? previous : synced;
-  const initial = current && symbolNames.has(current.symbol) ? current : undefined;
+  const initial =
+    current && knownSymbol(current.symbol)
+      ? { symbol: current.symbol, tint: current.original ? ("original" as const) : current.color }
+      : undefined;
+  const fallback = useMemo(() => suggestedSymbol(label, iconRevision), [label, iconRevision]);
+  const symbol = initial?.symbol ?? fallback;
   const touch = view.layout.compact || view.layout.platform !== "web";
   function close() {
     setEditing(false);
@@ -98,10 +105,17 @@ export function ProjectMark({
             { height: "100%", width: touch ? 44 : 34, opacity: pressed ? 0.6 : 1 },
           ]}
         >
-          {initial ? (
-            <Icon name={initial.symbol} color={view.theme.colors[initial.color]} size={18} />
+          {symbol ? (
+            <Icon
+              icon={projectArtwork(
+                symbol,
+                initial?.tint ?? "original",
+                darkSurface(view.theme.colors.surface0),
+              )}
+              size={touch ? 22 : 20}
+            />
           ) : (
-            <ProjectIcon project={project} displayName={label} size={17} />
+            <ProjectIcon project={project} displayName={label} size={touch ? 22 : 20} />
           )}
         </Pressable>
       )}
@@ -114,6 +128,8 @@ export function ProjectMark({
           view={view}
           label={host ? label + " · " + host : label}
           initial={initial}
+          fallback={fallback}
+          project={project}
           canReset={!!current}
           busy={shared.saving}
           save={(value) => void save(value)}

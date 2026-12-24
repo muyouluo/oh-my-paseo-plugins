@@ -1,15 +1,22 @@
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
-import { useHosts, usePaseo, type PluginSidebarViewProps } from "@getpaseo/plugin/client";
-import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
+import {
+  useHosts,
+  usePaseo,
+  type PluginSidebarViewProps,
+  type ProjectRef,
+} from "@getpaseo/plugin/client";
+import { Icon, Modal, ProjectIcon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import type { Mark } from "../shared/projectIcons";
-import { choices, groups, groupFor } from "./symbols";
+import { choices, groups, groupFor, type ProjectSymbol } from "./symbols";
+import { colorSample, darkSurface, projectArtwork, type Tint } from "./artwork";
 import { sourceName } from "./scope";
 import { fieldOutline, hint } from "./web";
 
 const colors = [
-  ["accent", "主题色"],
+  ["original", "原彩"],
+  ["accent", "蓝色"],
   ["statusSuccess", "绿色"],
   ["statusWarning", "琥珀色"],
   ["statusDanger", "红色"],
@@ -39,6 +46,8 @@ export function SymbolPicker({
   view,
   label,
   initial,
+  fallback,
+  project,
   canReset,
   busy,
   save,
@@ -46,31 +55,34 @@ export function SymbolPicker({
 }: {
   view: PluginSidebarViewProps;
   label: string;
-  initial?: Mark;
+  initial?: { symbol: ProjectSymbol; tint: Tint };
+  fallback?: ProjectSymbol;
+  project: ProjectRef;
   canReset: boolean;
   busy: boolean;
   save: (mark: Mark | null) => void;
   close: () => void;
 }) {
-  const [symbol, choose] = useState<string>(initial?.symbol ?? "Folder");
-  const [color, tint] = useState(initial?.color ?? colors[0][0]);
-  const [group, select] = useState(() => groupFor(symbol));
+  const [symbol, choose] = useState(initial?.symbol ?? fallback);
+  const [color, tint] = useState<Tint>(initial?.tint ?? "original");
+  const [group, select] = useState(() => groupFor(symbol ?? "Folder"));
   const [term, search] = useState("");
   const [focused, focus] = useState(false);
   const [original, remember] = useState(initial);
-  const changed = original?.symbol !== initial?.symbol || original?.color !== initial?.color;
+  const changed = original?.symbol !== initial?.symbol || original?.tint !== initial?.tint;
   const shown = choices(group, term);
   const scope = useSyncLabel();
   const { colors: c, fontSize } = view.theme;
+  const dark = darkSurface(c.surface0);
   const size = fontSize?.base ?? 14;
   const small = fontSize?.sm ?? 12;
 
   function loadLatest() {
     remember(initial);
-    const name = initial?.symbol ?? "Folder";
+    const name = initial?.symbol ?? fallback;
     choose(name);
-    tint(initial?.color ?? colors[0][0]);
-    select(groupFor(name));
+    tint(initial?.tint ?? "original");
+    select(groupFor(name ?? "Folder"));
     search("");
   }
   const cell = (selected: boolean, pressed: boolean) => ({
@@ -84,12 +96,15 @@ export function SymbolPicker({
   const compact = view.layout.compact;
   const picker = (
     <>
-      {" "}
       <View style={[line, { gap: 12 }]}>
         <View
           style={[center, { width: 46, height: 46, borderRadius: 13, backgroundColor: c.surface2 }]}
         >
-          <Icon name={symbol} size={26} color={c[color]} />
+          {symbol ? (
+            <Icon icon={projectArtwork(symbol, color, dark)} size={32} />
+          ) : (
+            <ProjectIcon project={project} size={32} />
+          )}
         </View>
         <View style={{ flex: 1, gap: 3 }}>
           <Text
@@ -218,7 +233,7 @@ export function SymbolPicker({
               { width: "16.666%", minWidth: 44 },
             ]}
           >
-            <Icon name={name} size={21} color={symbol === name ? c[color] : c.foreground} />
+            <Icon icon={projectArtwork(name, color, dark)} size={25} />
           </Pressable>
         ))}
         {!shown.length ? (
@@ -230,7 +245,10 @@ export function SymbolPicker({
       <View
         accessibilityRole="radiogroup"
         accessibilityLabel="项目图标颜色"
-        style={[line, { alignSelf: "center", gap: 6, flexWrap: "wrap" }]}
+        style={[
+          line,
+          { alignSelf: "center", justifyContent: "center", gap: compact ? 0 : 6, flexWrap: "wrap" },
+        ]}
       >
         {colors.map(([value, title]) => (
           <Pressable
@@ -245,14 +263,7 @@ export function SymbolPicker({
             ref={hint(title)}
             style={({ pressed }) => [cell(color === value, pressed), { width: 44 }]}
           >
-            <View
-              style={[
-                center,
-                { width: 24, height: 24, borderRadius: 12, backgroundColor: c[value] },
-              ]}
-            >
-              {color === value ? <Icon name="Check" size={16} color={c.surface0} /> : null}
-            </View>
+            <Icon icon={colorSample(value, dark)} size={22} />
           </Pressable>
         ))}
       </View>
@@ -330,8 +341,15 @@ export function SymbolPicker({
             <Pressable
               testID="t3-icon-save"
               accessibilityRole="button"
-              disabled={busy}
-              onPress={() => save({ symbol, color })}
+              disabled={busy || !symbol}
+              onPress={() => {
+                if (symbol)
+                  save(
+                    color === "original"
+                      ? { symbol, color: "accent", original: true }
+                      : { symbol, color },
+                  );
+              }}
               style={[
                 center,
                 {
@@ -339,6 +357,7 @@ export function SymbolPicker({
                   paddingHorizontal: 18,
                   borderRadius: 12,
                   backgroundColor: c.accent,
+                  opacity: symbol ? 1 : 0.5,
                 },
               ]}
             >

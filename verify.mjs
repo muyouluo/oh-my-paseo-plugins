@@ -3,7 +3,8 @@ import "./verify-archive.mjs";
 import "./verify-colors.mjs";
 import "./verify-review.mjs";
 import "./verify-switcher.mjs";
-import { choices, groupFor, groups, symbolNames } from "./themes/t3code/client/symbols.ts";
+import { choices, groupFor, groups, knownSymbol, suggestedSymbol, symbolNames } from "./themes/t3code/client/symbols.ts";
+import { colorSample, darkSurface, projectArtwork } from "./themes/t3code/client/artwork.ts";
 import { projectRows, entryKey, groupByHost, taskRows, workspaceRows } from "./themes/t3code/client/entries.ts";
 import { applyModel, discovering, availableModels } from "./themes/t3code/client/models.ts";
 import {
@@ -383,6 +384,36 @@ function verifyIconCatalog() {
   const icons = groups.flatMap(({ items }) => items);
   assert.equal(icons.length, 108);
   assert.equal(symbolNames.size, icons.length);
+  const tints = ["original", "accent", "statusSuccess", "statusWarning", "statusDanger", "foreground"];
+  assert(darkSurface("#000000"));
+  assert(!darkSurface("#fcfcfc"));
+  for (const dark of [false, true]) {
+    const originals = new Set();
+    for (const tint of tints) {
+      assert.match(colorSample(tint, dark).svg, /^<svg /);
+      for (const [id] of icons) {
+        const { svg } = projectArtwork(id, tint, dark);
+        assert.match(svg, /^<svg [^>]*viewBox="0 0 24 24">.*<\/svg>$/);
+        assert.doesNotMatch(svg, /@|undefined|<script|<style|href=|\son\w+=/i);
+        if (tint === "original") originals.add(svg);
+      }
+    }
+    assert.equal(originals.size, icons.length);
+  }
+  for (const [name, icon] of [
+    ["home", "House"], ["小说", "Feather"], ["LevelTeam-Pilot", "Users"],
+    ["oh-my-paseo", "Blocks"], ["paseo_plugins", "Puzzle"], ["ＡＩ Lab", "Bot"],
+  ]) {
+    assert.equal(suggestedSymbol(name, null), icon);
+    assert.equal(suggestedSymbol(name, "automatic:none:v1"), icon);
+    for (const logo of ["automatic:abc", "custom:abc", "unknown-revision"]) {
+      assert.equal(suggestedSymbol(name, logo), undefined);
+    }
+  }
+  assert(knownSymbol(suggestedSymbol("project-x")));
+  assert.equal(suggestedSymbol(" Project-X  "), suggestedSymbol("project-x"));
+  assert.notEqual(suggestedSymbol("mail"), "Bot");
+  assert(!knownSymbol("__proto__"));
   for (const group of groups) {
     assert.equal(choices(group, "  ").length, 18);
     for (const [symbol, title] of group.items) {
