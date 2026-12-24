@@ -6,10 +6,10 @@ import { View, Text, Pressable } from "react-native";
 import { useSettings, type PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { Icon, TextInput, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { preferences, sortOptions } from "./Preferences";
+import type { Host } from "./entries";
 
 export const filters = ["全部", "运行中", "待处理"] as const;
 export type Filter = (typeof filters)[number];
-type Host = { id: string; label: string; online: boolean };
 const line = { flexDirection: "row", alignItems: "center" } as const;
 const flex = { flex: 1, minWidth: 0 };
 type Props = {
@@ -20,6 +20,7 @@ type Props = {
   retainedCount: number;
   hostId: string | null;
   hosts: Host[];
+  hostFold?: { collapsed: boolean; toggle: () => void };
   onSearch: (v: string) => void;
   onFilter: (v: Filter) => void;
   onHost: (v: string | null) => void;
@@ -32,6 +33,7 @@ export function Toolbar({
   counts,
   retainedCount,
   hosts,
+  hostFold,
   hostId,
   onSearch,
   onFilter,
@@ -189,7 +191,28 @@ export function Toolbar({
           accessibilityLabel="主机"
           style={{ paddingTop: 6, marginTop: 6, borderTopWidth: 1, borderColor: c.border }}
         >
-          <Text style={heading}>主机</Text>
+          <View style={line}>
+            <Text style={[heading, flex]}>主机</Text>
+            {hostFold ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  hostFold.toggle();
+                  showOptions(null);
+                }}
+                style={[line, { gap: 5, minHeight: h, paddingHorizontal: 10 }]}
+              >
+                <Icon
+                  name={hostFold.collapsed ? "ChevronsUpDown" : "ChevronsDownUp"}
+                  size={14}
+                  color={c.foregroundMuted}
+                />
+                <Text style={{ color: c.foreground, fontSize: sm }}>
+                  {hostFold.collapsed ? "全部展开" : "全部收起"}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
           {choice(
             "all",
             "全部主机",

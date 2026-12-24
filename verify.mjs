@@ -4,7 +4,7 @@ import "./verify-colors.mjs";
 import "./verify-review.mjs";
 import "./verify-switcher.mjs";
 import { choices, groupFor, groups, symbolNames } from "./themes/t3code/client/symbols.ts";
-import { projectRows, entryKey, projectHostLabel } from "./themes/t3code/client/entries.ts";
+import { projectRows, entryKey, groupByHost, taskRows } from "./themes/t3code/client/entries.ts";
 import { applyModel, discovering, availableModels } from "./themes/t3code/client/models.ts";
 import {
   mergeSingle,
@@ -445,14 +445,57 @@ function verifyProjectListing() {
   assert.deepEqual(pair.map((entry) => entry.kind), ["project", "project"]);
   assert.deepEqual(pair.map((entry) => entry.iconKey), ["2", "1"]);
   assert.deepEqual(pair.map((entry) => entry.legacyIconKey), ["title/Orbit", "title/Orbit"]);
-  assert.deepEqual(pair.map((entry) => projectHostLabel(entry, "Office", true)), ["", "Home"]);
-  assert.deepEqual(pair.map((entry) => projectHostLabel(entry, "Home", true)), ["Office", ""]);
-  assert.deepEqual(pair.map((entry) => projectHostLabel(entry, undefined, true)), ["Office", "Home"]);
-  assert.equal(projectHostLabel(pair[0], "Home", false), "");
-  assert.equal(projectHostLabel(rows[2], "Office", true), "");
+  const hosts = ["Home", "Office", "Lab"].map((id) => ({ id, label: id, online: id !== "Lab" }));
+  const counts = new Map([["Office", 2]]);
+  const grouped = groupByHost(rows, hosts, new Set(), counts, false);
+  assert.deepEqual(
+    grouped.filter((r) => r.kind === "host").map((h) => [h.label, h.projects, h.pending, h.online]),
+    [
+      ["Home", 2, 0, true],
+      ["Office", 1, 2, true],
+      ["Lab", 0, 0, false],
+    ],
+  );
+  assert.deepEqual(
+    grouped.filter((r) => r.kind !== "host").map(entryKey),
+    [rows[1], rows[2], rows[3], rows[4], rows[0]].map(entryKey),
+  );
+  assert.equal(new Set(grouped.map(entryKey)).size, grouped.length);
+  const folded = groupByHost(rows, hosts, new Set([grouped[0].foldKey]), counts, true);
+  assert.deepEqual(
+    folded.map((r) => r.label),
+    ["Home", "Office", "Orbit"],
+  );
+  assert.equal(folded[0].projects, 2);
+  assert.deepEqual(groupByHost([], hosts, new Set(), counts, true), []);
+  const group = {
+    kind: "workspace",
+    ref: { key: "w", hostId: "Home" },
+    count: 2,
+    expanded: true,
+    hasChildren: true,
+  };
+  const agent = { kind: "agent", ref: { key: "a", hostId: "Home" }, workspace: group };
+  const inbox = taskRows([rows[1], rows[2], group, agent], true);
+  assert.equal(inbox.length, 1);
+  assert.equal(inbox[0].workspace.context, "dev/Orbit");
+  assert.equal(inbox[0].workspace.count, 2);
+  assert.equal(inbox[0].workspace.hasChildren, false);
+  assert.deepEqual(
+    taskRows([rows[0], { ...group, unresolved: true }, agent], false).map((r) => r.kind),
+    ["agent"],
+  );
+  assert.equal(taskRows([agent], true)[0].workspace.context, "");
+  const separateRequest = { ...group, unresolved: true };
+  const queue = taskRows([separateRequest, { ...agent, workspace: separateRequest }], true);
+  assert.equal(queue[0].unresolved, true);
+  assert.equal(queue[1].workspace.unresolved, true);
+  assert.equal(queue[1].workspace.ref, group.ref);
+  assert.equal(queue[1].workspace.hasChildren, false);
+  assert.equal(separateRequest.hasChildren, true);
   const sameHostLabel = listing([one, { ...two, host: "Home" }]);
   assert.equal(sameHostLabel.length, 2);
-  assert.equal(projectHostLabel(sameHostLabel[0], "Home", true), "Home");
+  assert.equal(groupByHost(sameHostLabel, hosts, new Set(), counts, true).length, 4);
   const contents = new Map([["1", [{kind: "workspace", ref: {key:"home"}}]], ["2", [{kind: "workspace", ref: {key:"office"}}]]]);
   const separate = projectRows([one,two], contents, new Set([pair[0].foldKey]), true, "created");
   assert.deepEqual(separate.map((e) => e.ref.key), ["2", "1", "home"]);

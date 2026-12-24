@@ -3,7 +3,15 @@ import { Rename } from "./Naming";
 import { useState } from "react";
 import { SidebarRow, measure } from "./Rows";
 import { Toolbar, type Filter } from "./Toolbar";
-import { type Entry, type Group, entryKey, projectRows, compareLabels } from "./entries";
+import {
+  type Entry,
+  type Group,
+  type TreeEntry,
+  entryKey,
+  projectRows,
+  groupByHost,
+  taskRows,
+} from "./entries";
 import { useListPosition } from "./useListPosition";
 import { WorkspaceScope } from "./scope";
 import {
@@ -54,12 +62,15 @@ export function Threads(view: PluginSidebarViewProps) {
   function open(key: string) {
     if (filter !== "全部") keep((old) => new Set(old).add(key));
   }
-  function fold(key: string) {
+  function toggle(keys: string[]) {
     setFolds((prev) => {
       const next = new Map(prev);
       const toggled = new Set(next.get(scope));
-      if (toggled.has(key)) toggled.delete(key);
-      else toggled.add(key);
+      const expand = keys.every((key) => toggled.has(key));
+      for (const key of keys) {
+        if (expand) toggled.delete(key);
+        else toggled.add(key);
+      }
       if (toggled.size) next.set(scope, toggled);
       else next.delete(scope);
       if (next.size > 64) next.delete(next.keys().next().value!);
@@ -143,7 +154,11 @@ export function Threads(view: PluginSidebarViewProps) {
   const attention = new Set(byWorkspace.get("attention")?.map((a) => a.key));
   const pending = new Set<string>();
 
-  let unresolved = 0;
+  const pendingByHost = new Map<string, number>();
+  function addPending(id: string) {
+    pendingByHost.set(id, (pendingByHost.get(id) ?? 0) + 1);
+  }
+  for (const agent of byWorkspace.get("attention") ?? []) addPending(agent.hostId);
   for (const w of approvals) {
     const key = w.key;
     if (
@@ -152,9 +167,9 @@ export function Threads(view: PluginSidebarViewProps) {
     )
       continue;
     pending.add(key);
-    unresolved++;
+    addPending(w.hostId);
   }
-  const counts = [0, running.size, attention.size + unresolved];
+  const counts = [0, running.size, attention.size + pending.size];
   const allowed = filter === "全部" ? null : filter === "运行中" ? running : attention;
   // A merged session competes with workspaces for its position. Keep its
   // device bookmark separate from the workspace pin synced by the host.
@@ -167,13 +182,13 @@ export function Threads(view: PluginSidebarViewProps) {
     }
   }
   let retainedCount = 0;
-  const byProject = new Map<string, Entry[]>();
+  const byProject = new Map<string, TreeEntry[]>();
   const dirty = new Set(groups.get("dirty")?.map((w) => w.key));
   const priority = (set: Set<string>) => (a: { key: string }, b: { key: string }) =>
     Number(set.has(b.key)) - Number(set.has(a.key));
   for (const group of workspaceGroups) {
     if (!group.key.startsWith("project/")) continue;
-    const list: Entry[] = [];
+    const list: TreeEntry[] = [];
     for (const ref of [...group.items].sort(priority(topRows))) {
       const agents = (byWorkspace.get("match/" + ref.key) ?? []).filter(
         (a) => !allowed || allowed.has(a.key) || (online(a.hostId) && kept.has(a.key)),
@@ -184,7 +199,7 @@ export function Threads(view: PluginSidebarViewProps) {
       if (!agents.length && !showWorkspace) continue;
       const connected = online(ref.hostId);
       const isShared = shared.has(ref.key);
-      const expanded = !closed.has(ref.key);
+      const expanded = !!allowed || !closed.has(ref.key);
       const host = hostName(ref.hostId);
       const count = byWorkspace.get("all/" + ref.key)?.length ?? 0;
       const workspace: Group = {
@@ -201,7 +216,9 @@ export function Threads(view: PluginSidebarViewProps) {
         shared: isShared,
         stats: !!flags?.inlineStats && connected && dirty.has(ref.key),
       };
-      const single = mergeSingle(compact, count, agents.length);
+      // Keep a separate row when an approval cannot be tied to this agent.
+      const single =
+        !(allowed && workspace.unresolved) && mergeSingle(compact, count, agents.length);
       if (!single) list.push(workspace);
       if (single || expanded)
         for (const a of agents.sort(priority(agentsPinned)))
@@ -218,7 +235,7 @@ export function Threads(view: PluginSidebarViewProps) {
                   ? "已结束"
                   : "已读"
                 : undefined,
-            single: single ? workspace : undefined,
+            workspace: single || allowed ? workspace : undefined,
           });
     }
     if (list.length) byProject.set(group.key.slice("project/".length), list);
@@ -226,7 +243,7 @@ export function Threads(view: PluginSidebarViewProps) {
   // Sort before filtering. Searching across hosts keeps the same groups
   // and ordering even if a result is the only visible member of its group.
   const ranks = new Map(groups.get("ordered")?.map((w, index) => [w.key, index]));
-  const rows = projectRows(
+  const tree = projectRows(
     catalog.map(({ ref, name, path, host, matched }) => {
       const newest = groups.get("project/" + ref.key)?.[0];
       return {
@@ -242,15 +259,32 @@ export function Threads(view: PluginSidebarViewProps) {
       };
     }),
     byProject,
-    closed,
+    allowed ? empty : closed,
     flags?.mergeProjects ?? true,
     flags?.projectOrder ?? "created",
+  );
+  // Respect the host registry order. Receiving a reply or switching tabs must
+  // never move another machine's projects under the pointer.
+  const machines = hosts.map((h) => ({
+    id: h.serverId,
+    label: hostName(h.serverId),
+    online: online(h.serverId),
+  }));
+  const unassigned = byProject.get("") ?? [];
+  const grouped = !hostId && machines.length > 1 && !allowed;
+  const rows: Entry[] = allowed
+    ? [...taskRows(tree, filter === "待处理"), ...taskRows(unassigned, filter === "待处理")]
+    : grouped
+      ? groupByHost([...tree, ...unassigned], machines, closed, pendingByHost, !!query)
+      : [...tree, ...unassigned];
+  const hostKeys = rows.flatMap((item) =>
+    item.kind === "host" && item.hasItems ? [item.foldKey] : [],
   );
   // Choose after filtering, folding and sorting so a hidden row cannot own the only badge.
   const used = new Set<string>();
   for (const entry of rows) {
     const item =
-      entry.kind === "workspace" ? entry : entry.kind === "agent" ? entry.single : undefined;
+      entry.kind === "workspace" ? entry : entry.kind === "agent" ? entry.workspace : undefined;
     if (!item?.shared || !item.stats) continue;
     const dir = shared.get(item.ref.key);
     if (!dir) continue;
@@ -261,23 +295,31 @@ export function Threads(view: PluginSidebarViewProps) {
   const sizes = measure(view);
   let offset = 0;
   const layout = rows.map((item, index) => {
-    const length = item.kind === "project" ? sizes.section : sizes.height;
+    const length =
+      item.kind === "project" || item.kind === "host"
+        ? sizes.section
+        : allowed
+          ? sizes.task
+          : sizes.height;
     const frame = { index, length, offset };
     offset += length;
     return frame;
   });
   const paddingBottom = view.layout.compact ? 85 : 10;
   const keys = rows.map(entryKey);
-  const position = useListPosition(scope, keys, layout, paddingBottom);
+  const { keepHeader, ...position } = useListPosition(scope, keys, layout, paddingBottom);
   function render({ item }: { item: Entry }) {
     return (
       <SidebarRow
         item={item}
         view={view}
         rename={rename}
-        fold={fold}
+        fold={(key) => {
+          if (item.kind === "host" && item.expanded) keepHeader(key);
+          toggle([key]);
+        }}
         onOpen={open}
-        multi={!hostId && hosts.length > 1}
+        multi={grouped}
         showProvider={flags?.showProvider ?? false}
       />
     );
@@ -306,13 +348,15 @@ export function Threads(view: PluginSidebarViewProps) {
           counts={counts}
           retainedCount={retainedCount}
           hostId={hostId}
-          hosts={hosts
-            .map((h) => ({
-              id: h.serverId,
-              label: hostName(h.serverId),
-              online: online(h.serverId),
-            }))
-            .sort((a, b) => compareLabels(a.label, b.label) || compareLabels(a.id, b.id))}
+          hosts={machines}
+          hostFold={
+            hostKeys.length > 1
+              ? {
+                  collapsed: hostKeys.every((key) => closed.has(key)),
+                  toggle: () => toggle(hostKeys),
+                }
+              : undefined
+          }
           onSearch={(v) => {
             if (v.trim().toLowerCase() !== query) keep(empty);
             setTerm(v);
@@ -330,6 +374,11 @@ export function Threads(view: PluginSidebarViewProps) {
       <ProjectIcons>
         <FlatList
           {...position}
+          stickyHeaderIndices={
+            grouped
+              ? rows.flatMap((item, index) => (item.kind === "host" ? [index] : []))
+              : undefined
+          }
           getItemLayout={(_, index) => layout[index]}
           contentContainerStyle={{ paddingBottom }}
           data={rows}

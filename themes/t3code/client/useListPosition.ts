@@ -43,6 +43,7 @@ export function useListPosition(
     interacting.current = false;
   }
   return {
+    keepHeader: positions.keepHeader,
     ref,
     scrollEventThrottle: 16,
     onScrollBeginDrag: begin,

@@ -272,6 +272,8 @@ export function ActionRow({
             target.path,
             session?.workspaceId,
             workspace?.ref.key,
+            workspace?.worktree,
+            workspace?.path,
             workspace?.count,
           ])}
           view={view}
@@ -296,7 +298,7 @@ export function ActionRow({
               group,
               () => version.current === at,
             );
-            toast.show(group.host + " · 工作区「" + shortName(group.name) + "」已归档");
+            toast.show(group.host + " · 工作区「" + shortName(group.name) + "」已移除并归档");
           }}
           close={() => {
             show(null);
@@ -306,13 +308,6 @@ export function ActionRow({
       ) : null}
     </>
   );
-}
-
-// React Native Web only implements trailing ellipsis. Preserve the drive or
-// root folder and the end of the directory on every platform.
-function shortPath(path: string) {
-  const chars = Array.from(path);
-  return chars.length <= 28 ? path : chars.slice(0, 7).join("") + "…" + chars.slice(-18).join("");
 }
 
 function Options({
@@ -339,7 +334,7 @@ function Options({
   const sm = view.theme.fontSize?.sm ?? 12;
   const base = view.theme.fontSize?.base ?? 14;
   const toast = useToast();
-  const [page, go] = useState<"actions" | "archive" | "delete" | "alias">("actions");
+  const [page, go] = useState<"actions" | "workspace" | "archive" | "delete" | "alias">("actions");
   const [name, input] = useState(session?.alias ?? "");
   const [editingAlias, focusAlias] = useState(false);
   const [expanded, expand] = useState(false);
@@ -451,10 +446,69 @@ function Options({
   }
   const confirm = page === "archive" ? group : undefined;
   const deleting = page === "delete" ? session : undefined;
-  const detail = confirm ?? target;
+  const actions = page === "actions" || page === "workspace";
+  const workspaceMode = !!group && (!session || page === "workspace" || !!confirm);
+  const detail = workspaceMode && group ? group : target;
+  const conversation = workspaceMode ? undefined : session;
   const full = !!confirm || !!deleting || expanded;
   const diff = group?.diff;
-  const title = (!confirm && session?.alias) || detail.name;
+  const title = detail.name;
+  const summary = [
+    host,
+    !online && "离线",
+    conversation?.provider,
+    workspaceMode && group?.count ? group.count + " 个会话" : null,
+    group?.shared && "共享目录",
+    group?.worktree && "Worktree",
+    group?.branch,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  function scopeButton(workspace: boolean) {
+    const selected = workspace === workspaceMode;
+    const label = workspace ? "工作区" : "会话";
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label + "操作"}
+        accessibilityState={{ selected, disabled: busy }}
+        disabled={busy}
+        testID={workspace ? "t3-menu-workspace" : "t3-menu-session"}
+        onPress={() => {
+          if (working.current) return;
+          go(workspace ? "workspace" : "actions");
+          expand(false);
+          fail("");
+        }}
+        style={({ pressed }) => [
+          row,
+          flex,
+          {
+            gap: 5,
+            justifyContent: "center",
+            minHeight: anchor ? 30 : 44,
+            borderRadius: 6,
+            backgroundColor: selected || pressed ? c.surface2 : "transparent",
+          },
+        ]}
+      >
+        <Icon
+          name={workspace ? "Layers" : "MessageSquare"}
+          size={14}
+          color={selected ? c.foreground : c.foregroundMuted}
+        />
+        <Text
+          style={{
+            fontSize: base,
+            color: selected ? c.foreground : c.foregroundMuted,
+            fontWeight: selected ? "600" : "400",
+          }}
+        >
+          {label}
+        </Text>
+      </Pressable>
+    );
+  }
   const divider = (
     <View
       style={{ height: 1, marginVertical: 4, marginHorizontal: 6, backgroundColor: c.border }}
@@ -462,78 +516,87 @@ function Options({
   );
   const content = (
     <>
-      <View style={{ gap: 3, paddingHorizontal: 10, paddingVertical: 6 }}>
-        <View style={row}>
-          <Text
-            numberOfLines={full ? undefined : 1}
-            style={[flex, { color: c.foreground, fontWeight: "600", fontSize: base }]}
-          >
-            {title}
-          </Text>
-          {online && diff && diff.additions + diff.deletions > 0 ? (
-            <View style={[row, { gap: 4 }]} accessibilityLabel="目录改动">
-              <Text style={{ color: c.statusSuccess, fontSize: sm }}>+{diff.additions}</Text>
-              <Text style={{ color: c.statusDanger, fontSize: sm }}>−{diff.deletions}</Text>
-            </View>
-          ) : null}
-        </View>
-        {full && session && !confirm && title !== session.originalTitle ? (
-          <Text style={{ color: c.foregroundMuted, fontSize: sm }}>{session.originalTitle}</Text>
-        ) : null}
-        <Text
-          numberOfLines={full || session?.blockedReason ? undefined : session ? 2 : 1}
-          style={{ color: c.foregroundMuted, fontSize: sm }}
+      <View style={{ paddingHorizontal: 10, paddingVertical: 5, gap: 4 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={expanded ? "收起目录详情" : "展开目录详情"}
+          accessibilityState={{ expanded: full, disabled: !actions }}
+          disabled={!actions}
+          testID="t3-menu-path"
+          onPress={() => expand(!expanded)}
+          style={[row, { minHeight: anchor ? 36 : 44 }]}
         >
-          {host}
-          {online ? "" : " · 离线"}
-          {session && !confirm ? " · " + session.provider : null}
-          {online && !confirm && session?.blockedReason ? (
-            <Text style={{ color: c.statusWarning }}>{" · " + session.blockedReason}</Text>
-          ) : null}
-          {session?.lastActivity && !confirm
-            ? (anchor ? " · " : "\n") + session.lastActivity
-            : null}
-          {group?.shared ? " · 共享目录" : null}
-          {group?.worktree ? " · Worktree" : null}
-          {group?.branch ? " · " + group.branch : null}
-        </Text>
-        {confirm || deleting ? (
-          <Text selectable style={{ color: c.foregroundMuted, fontSize: sm }}>
-            {detail.path}
-          </Text>
-        ) : (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={expanded ? "收起目录详情" : "展开目录详情"}
-            aria-expanded={expanded}
-            accessibilityState={{ expanded }}
-            onPress={() => expand(!expanded)}
-            testID="t3-menu-path"
-            style={[row, { gap: 5, minHeight: anchor ? 21 : 36 }]}
-          >
+          <View style={[flex, { gap: 3 }]}>
+            <View style={row}>
+              <Text
+                numberOfLines={full ? undefined : 1}
+                style={[flex, { color: c.foreground, fontWeight: "600", fontSize: base }]}
+              >
+                {title}
+              </Text>
+              {online && diff && diff.additions + diff.deletions > 0 ? (
+                <View style={[row, { gap: 4 }]} accessibilityLabel="目录改动">
+                  <Text style={{ color: c.statusSuccess, fontSize: sm }}>+{diff.additions}</Text>
+                  <Text style={{ color: c.statusDanger, fontSize: sm }}>−{diff.deletions}</Text>
+                </View>
+              ) : null}
+            </View>
             <Text
-              numberOfLines={expanded ? undefined : 1}
-              ellipsizeMode="middle"
-              selectable={expanded}
-              style={[flex, { color: c.foregroundMuted, fontSize: sm }]}
+              numberOfLines={full ? undefined : 1}
+              style={{ color: c.foregroundMuted, fontSize: sm }}
             >
-              {expanded ? detail.path : shortPath(detail.path)}
+              {summary}
             </Text>
+          </View>
+          {actions ? (
             <Icon
               name={expanded ? "ChevronUp" : "ChevronDown"}
-              size={13}
+              size={14}
               color={c.foregroundMuted}
             />
-          </Pressable>
-        )}
+          ) : null}
+        </Pressable>
+        {full ? (
+          <Text selectable style={{ color: c.foregroundMuted, fontSize: sm }}>
+            {[
+              conversation && title !== conversation.originalTitle && conversation.originalTitle,
+              conversation?.lastActivity,
+              detail.path,
+            ]
+              .filter(Boolean)
+              .join("\n")}
+          </Text>
+        ) : null}
+        {online && conversation?.blockedReason && page !== "alias" ? (
+          <Text style={{ color: c.statusWarning, fontSize: sm }}>{conversation.blockedReason}</Text>
+        ) : null}
       </View>
-      {divider}
-      {page === "actions" ? (
+      {actions && session && group ? (
+        <View
+          style={[
+            row,
+            {
+              gap: 2,
+              padding: 3,
+              marginHorizontal: 3,
+              marginBottom: 4,
+              borderRadius: 8,
+              backgroundColor: c.surface0,
+            },
+          ]}
+        >
+          {scopeButton(false)}
+          {scopeButton(true)}
+        </View>
+      ) : (
+        divider
+      )}
+      {actions ? (
         <>
-          {session ? (
+          {session && !workspaceMode ? (
             <>
               {pin(session)}
-              {action("设置会话别名", "Pencil", () => go("alias"), !online)}
+              {action("设置别名", "Pencil", () => go("alias"), !online)}
               {action(
                 "归档会话",
                 "Archive",
@@ -547,23 +610,21 @@ function Options({
                 !online || !!session.blockedReason,
                 true,
               )}
-              {group ? divider : null}
-              {group && group.name !== title ? (
-                <Text
-                  numberOfLines={expanded ? undefined : 1}
-                  style={{ color: c.foregroundMuted, fontSize: sm, paddingHorizontal: 10 }}
-                >
-                  {group.name}
-                </Text>
-              ) : null}
             </>
           ) : null}
-          {group ? (
+          {workspaceMode && group ? (
             <>
-              {action("打开工作区", "FolderOpen", () => {
-                close();
-                view.navigation.openWorkspace(group.ref);
-              })}
+              {session
+                ? action(
+                    "打开工作区",
+                    "FolderOpen",
+                    () => {
+                      close();
+                      view.navigation.openWorkspace(group.ref);
+                    },
+                    !online,
+                  )
+                : null}
               {pin(group)}
               {action(
                 "重命名工作区",
@@ -574,7 +635,7 @@ function Options({
                 },
                 !online,
               )}
-              {action("归档工作区", "Archive", () => go("archive"), !online, true)}
+              {action("移除工作区", "Archive", () => go("archive"), !online, true)}
             </>
           ) : null}
           {"editIcon" in target ? (
@@ -599,8 +660,7 @@ function Options({
       ) : deleting ? (
         <>
           <Text style={{ color: c.statusDanger, fontSize: base, padding: 10 }}>
-            将永久删除这条 Paseo
-            会话及其历史，所有设备同步，无法从归档恢复。工作区、文件和其他会话会保留。
+            将在所有设备上永久删除这条会话及其 Paseo 历史，无法恢复。保留工作区、文件和其他会话。
           </Text>
           {action(
             "确认永久删除",
@@ -613,23 +673,40 @@ function Options({
         </>
       ) : confirm ? (
         <>
-          <Text style={{ color: c.statusWarning, fontSize: base, padding: 10 }}>
-            将归档整个工作区{confirm.count ? "和全部 " + confirm.count + " 个会话" : ""}
-            ，从侧栏移除。
+          <Text
+            style={{
+              color: c.foreground,
+              fontSize: base,
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+            }}
+          >
+            {confirm.count
+              ? "归档工作区及全部 " + confirm.count + " 个会话，从所有设备的侧栏移除。"
+              : "归档工作区，从所有设备的侧栏移除。"}
             {confirm.count > confirm.visibleCount
               ? "其中 " + (confirm.count - confirm.visibleCount) + " 个会话未在当前筛选中显示。"
               : ""}
+          </Text>
+          <Text
+            style={{
+              color: c.statusWarning,
+              fontSize: sm,
+              paddingHorizontal: 10,
+              paddingBottom: 6,
+            }}
+          >
             {confirm.worktree
-              ? "如果这是最后一个引用，Paseo 可能同时移除托管的工作树。请先保存更改。"
-              : "如果目录由 Paseo 托管，归档最后一个引用也可能移除目录。"}
+              ? "最后一个工作区移除后，Paseo 可能删除托管工作树。请先保存更改。"
+              : "普通项目目录会保留。托管目录在最后一个工作区移除后可能被删除。"}
           </Text>
           {action(
-            "确认归档",
+            "确认移除",
             "Archive",
             () => void perform(() => archiveGroup(confirm)),
             !online,
             true,
-            "确认归档工作区 · " + host + " · " + confirm.name,
+            "确认移除工作区 · " + host + " · " + confirm.name,
           )}
         </>
       ) : session ? (
@@ -670,7 +747,7 @@ function Options({
           {error}
         </Text>
       ) : null}
-      {page !== "actions" || !anchor ? action("取消", "X", dismiss) : null}
+      {!actions || !anchor ? action("取消", "X", dismiss) : null}
     </>
   );
   return anchor ? (
@@ -680,7 +757,17 @@ function Options({
   ) : (
     <Modal
       open
-      title={confirm ? host + " · " + shortName(title) : labels[detail.ref.kind] + "操作"}
+      title={
+        confirm
+          ? "移除工作区"
+          : deleting
+            ? "删除会话"
+            : page === "alias"
+              ? "设置别名"
+              : session && group
+                ? "更多操作"
+                : labels[detail.ref.kind] + "操作"
+      }
       onOpenChange={(open) => {
         if (!open) dismiss();
       }}

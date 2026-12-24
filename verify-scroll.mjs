@@ -45,6 +45,14 @@ assert.equal(show("all", []), 0);
 assert.equal(show("all", inserted), undefined, "new rows at top remain discoverable");
 
 const limited = createListPositions(2);
+const sticky = createListPositions();
+const nextHost = ["host:second", ...keys.map((k) => "other/" + k)];
+sticky.update(rows("all", ["host:first", ...keys, ...nextHost]), 500, 10, false);
+sticky.scrolled(1200);
+sticky.keepHeader("host:first");
+assert.equal(sticky.update(rows("all", ["host:first", ...nextHost]), 500, 10, false), 0);
+sticky.scrolled(850);
+assert.equal(sticky.update(rows("all", ["host:first", ...nextHost]), 500, 10, false), undefined);
 for (const scope of ["a", "b", "c", "d"]) {
   limited.update(rows(scope, keys), 640, 85, false);
   limited.scrolled(215);

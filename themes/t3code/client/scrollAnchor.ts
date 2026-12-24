@@ -43,13 +43,19 @@ function resolve(anchor: Anchor | undefined, { keys, layout }: Rows) {
 export function createListPositions(limit = 32) {
   let previous: Rows | undefined;
   let top = 0;
+  let foldedHeader: string | undefined;
   const saved = new Map<string, Anchor>();
   return {
+    keepHeader(key: string) {
+      foldedHeader = key;
+    },
     scrolled(y: number) {
       top = Math.max(0, y);
     },
     update(rows: Rows, viewport: number, paddingBottom: number, interacting: boolean) {
       const old = previous;
+      const header = foldedHeader;
+      foldedHeader = undefined;
       previous = rows;
       if (!old) return;
       const switching = old.scope !== rows.scope;
@@ -64,7 +70,11 @@ export function createListPositions(limit = 32) {
       }
       const end = rows.layout.at(-1);
       const max = end ? Math.max(0, end.offset + end.length + paddingBottom - viewport) : 0;
-      const next = Math.min(max, Math.max(0, resolve(anchor, rows)));
+      // A sticky header can be far above all surviving anchors when its
+      // children disappear. Don't jump into the middle of the next host.
+      const index = header && !switching ? rows.keys.indexOf(header) : -1;
+      const ceiling = index >= 0 ? Math.min(max, rows.layout[index].offset) : max;
+      const next = Math.min(ceiling, Math.max(0, resolve(anchor, rows)));
       if (Math.abs(next - top) < 0.5) return;
       top = next;
       return next;

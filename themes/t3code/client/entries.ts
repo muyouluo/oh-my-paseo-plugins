@@ -11,12 +11,14 @@ export type Group = Extra & {
   unresolved: boolean;
   count: number;
   visibleCount: number;
+  // Only task views show a second line. Unassigned workspaces have no project name.
+  context?: string;
 };
 export type Session = Extra & {
   kind: "agent";
   ref: AgentRef;
   pending: boolean;
-  single?: Group;
+  workspace?: Group;
   retained?: string;
 };
 type ProjectFields = Extra & {
@@ -30,9 +32,20 @@ type ProjectFields = Extra & {
   legacyIconKey?: string;
 };
 export type ProjectEntry = ProjectFields & ({ kind: "project" } | { kind: "source" });
-export type Entry = Group | Session | ProjectEntry;
+export type Host = { id: string; label: string; online: boolean };
+export type HostEntry = Host & {
+  kind: "host";
+  foldKey: string;
+  expanded: boolean;
+  projects: number;
+  hasItems: boolean;
+  pending: number;
+};
+export type TreeEntry = Group | Session | ProjectEntry;
+export type Entry = TreeEntry | HostEntry;
 
 export function entryKey(item: Entry) {
+  if (item.kind === "host") return item.foldKey;
   return item.kind + ":" + (item.kind === "project" ? item.foldKey : item.ref.key);
 }
 
@@ -61,20 +74,64 @@ function labels(members: readonly Origin[]) {
   });
 }
 
-export function projectHostLabel(
-  project: ProjectEntry,
-  activeHost: string | undefined,
-  multi: boolean,
+export function groupByHost(
+  rows: readonly TreeEntry[],
+  hosts: readonly Host[],
+  collapsed: ReadonlySet<string>,
+  pending: ReadonlyMap<string, number>,
+  searching: boolean,
 ) {
-  if (project.kind === "source" || !multi || project.ref.hostId === activeHost) return "";
-  return project.host;
+  const groups = new Map<string, TreeEntry[]>();
+  for (const row of rows) {
+    const id = row.ref.hostId;
+    const group = groups.get(id);
+    if (group) group.push(row);
+    else groups.set(id, [row]);
+  }
+  const result: Entry[] = [];
+  for (const host of hosts) {
+    const items = groups.get(host.id) ?? [];
+    if (searching && !items.length) continue;
+    const foldKey = "host:" + host.id;
+    const expanded = !collapsed.has(foldKey);
+    result.push({
+      ...host,
+      kind: "host",
+      foldKey,
+      expanded,
+      projects: items.filter((item) => item.kind === "project").length,
+      hasItems: items.length > 0,
+      pending: pending.get(host.id) ?? 0,
+    });
+    if (expanded) result.push(...items);
+  }
+  return result;
+}
+
+// The task queue consumes the fully expanded tree. Preserve the exact workspace
+// for actions even when its header is omitted or its project has a namesake.
+export function taskRows(tree: readonly TreeEntry[], showRequests: boolean) {
+  const result: (Group | Session)[] = [];
+  let context = "";
+  for (const item of tree) {
+    if (item.kind === "workspace") {
+      // A request not attributed to any particular agent still needs an entry.
+      if (showRequests && item.unresolved) result.push({ ...item, context, hasChildren: false });
+    } else if (item.kind === "agent") {
+      if (!item.workspace) throw new Error("任务列表缺少会话所属的工作区");
+      result.push({ ...item, workspace: { ...item.workspace, context, hasChildren: false } });
+    } else {
+      context = item.label;
+    }
+  }
+  return result;
 }
 
 // Group the complete catalog before applying filters. A presentation group never
 // owns a host action, so an offline or filtered sibling cannot retarget a click.
 export function projectRows(
   projects: readonly Origin[],
-  contents: ReadonlyMap<string, Entry[]>,
+  contents: ReadonlyMap<string, TreeEntry[]>,
   collapsed: ReadonlySet<string>,
   merge: boolean,
   order: "created" | "name",
@@ -98,7 +155,7 @@ export function projectRows(
     section.pinned ||= project.visible && project.pinned;
     sections.set(key, section);
   }
-  const rows: Entry[] = [];
+  const rows: TreeEntry[] = [];
   for (const section of [...sections.values()].sort(
     (a, b) =>
       Number(b.pinned) - Number(a.pinned) ||
@@ -161,6 +218,5 @@ export function projectRows(
       rows.push(...(contents.get(source.ref.key) ?? []));
     }
   }
-  rows.push(...(contents.get("") ?? []));
   return rows;
 }

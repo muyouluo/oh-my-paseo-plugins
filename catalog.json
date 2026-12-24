@@ -13,8 +13,8 @@
       "id": "t3code",
       "name": "T3 Code",
       "path": "themes/t3code",
-      "summary": "Enable the sidebar in plugin settings. Filter sessions across hosts, archive workspaces or permanently delete a single session with confirmation. Includes inline code review, workspace naming and both themes. Chinese interface.",
-      "summaryZh": "在插件设置中开启侧栏。跨主机筛选会话，归档工作区，或确认后永久删除单条会话。支持按轮审阅代码、选行引用、工作区命名和深浅主题。",
+      "summary": "Browse projects by host and see running sessions and pending requests across hosts. Separate session and workspace actions, inline code review and both themes. Chinese interface.",
+      "summaryZh": "按主机浏览项目，集中查看运行中和待处理会话。会话与工作区操作分开显示。支持按轮审阅代码、选行引用、工作区命名和深浅主题。",
       "preview": "dark.png"
     },
     {
