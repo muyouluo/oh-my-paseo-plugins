@@ -3,15 +3,24 @@ import { fieldOutline, hint } from "./web";
 import { useRef, useState } from "react";
 import { DesktopMenu, type Anchor } from "./DesktopMenu";
 import { View, Text, Pressable } from "react-native";
-import { useSettings, type PluginSidebarViewProps } from "@getpaseo/plugin/client";
+import {
+  useAgent,
+  useSettings,
+  useWorkspace,
+  type AgentRef,
+  type WorkspaceRef,
+  type PluginSidebarViewProps,
+} from "@getpaseo/plugin/client";
 import { Icon, TextInput, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { preferences, sortOptions } from "./Preferences";
+import { displayTitle } from "./navigation";
 import type { Host } from "./entries";
 
 export const filters = ["全部", "运行中", "待处理"] as const;
 export type Filter = (typeof filters)[number];
 const line = { flexDirection: "row", alignItems: "center" } as const;
 const flex = { flex: 1, minWidth: 0 };
+type Removed = { ref: WorkspaceRef; host: string; single?: AgentRef };
 type Props = {
   view: PluginSidebarViewProps;
   term: string;
@@ -20,11 +29,87 @@ type Props = {
   retainedCount: number;
   hostId: string | null;
   hosts: Host[];
+  removed: Removed[];
+  restore: (ref: WorkspaceRef) => Promise<void>;
   hostFold?: { collapsed: boolean; toggle: () => void };
   onSearch: (v: string) => void;
   onFilter: (v: Filter) => void;
   onHost: (v: string | null) => void;
 };
+
+function SingleTitle({ agent, fallback }: { agent: AgentRef; fallback: string }) {
+  const title = useAgent(agent, displayTitle);
+  return <>{title || fallback}</>;
+}
+
+function RestoreWorkspace({
+  item,
+  view,
+  restore,
+}: Pick<Props, "view" | "restore"> & { item: Removed }) {
+  const workspace = useWorkspace(item.ref);
+  const { colors: c, fontSize } = view.theme;
+  const toast = useToast();
+  const [busy, working] = useState(false);
+  if (!workspace) return null;
+  const detail = [item.host, workspace.projectDisplayName, workspace.branch]
+    .filter(Boolean)
+    .join(" · ");
+  const label = "恢复到侧栏 · " + detail + " · " + (workspace.title || workspace.name);
+  return (
+    <Pressable
+      ref={hint(label + " · " + workspace.directory)}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={busy}
+      onPress={async () => {
+        working(true);
+        try {
+          await restore(item.ref);
+        } catch {
+          toast.error("未能恢复工作区，请重试");
+        } finally {
+          working(false);
+        }
+      }}
+      style={({
+        pressed,
+        hovered,
+        focused,
+      }: {
+        pressed: boolean;
+        hovered?: boolean;
+        focused?: boolean;
+      }) => [
+        line,
+        {
+          gap: 8,
+          minHeight: 48,
+          paddingHorizontal: 10,
+          borderRadius: 8,
+          backgroundColor: pressed || hovered || focused ? c.surface2 : "transparent",
+        },
+      ]}
+    >
+      <View style={flex}>
+        <Text numberOfLines={1} style={{ color: c.foreground, fontSize: fontSize?.base ?? 14 }}>
+          {workspace.title ||
+            (item.single ? (
+              <SingleTitle agent={item.single} fallback={workspace.name} />
+            ) : (
+              workspace.name
+            ))}
+        </Text>
+        <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: fontSize?.sm ?? 12 }}>
+          {detail}
+        </Text>
+      </View>
+      <Text style={{ color: sidebarColors(c).work, fontSize: fontSize?.sm ?? 12 }}>
+        {busy ? "恢复中" : "恢复"}
+      </Text>
+    </Pressable>
+  );
+}
 
 export function Toolbar({
   view,
@@ -33,6 +118,8 @@ export function Toolbar({
   counts,
   retainedCount,
   hosts,
+  removed,
+  restore,
   hostFold,
   hostId,
   onSearch,
@@ -185,6 +272,14 @@ export function Toolbar({
           ),
         )}
       </View>
+      {removed.length ? (
+        <View style={{ paddingTop: 6, marginTop: 6, borderTopWidth: 1, borderColor: c.border }}>
+          <Text style={heading}>已移除的工作区 · {removed.length}</Text>
+          {removed.map((item) => (
+            <RestoreWorkspace key={item.ref.key} view={view} item={item} restore={restore} />
+          ))}
+        </View>
+      ) : null}
       {hosts.length > 1 ? (
         <View
           accessibilityRole="radiogroup"

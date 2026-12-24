@@ -1,7 +1,7 @@
 import { ProjectIcons } from "./ProjectMark";
 import { Rename } from "./Naming";
 import { WorkspaceCleanup, type CleanupTarget } from "./WorkspaceCleanup";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { SidebarRow, measure } from "./Rows";
 import { Toolbar, type Filter } from "./Toolbar";
 import {
@@ -16,8 +16,14 @@ import {
 } from "./entries";
 import { useListPosition } from "./useListPosition";
 import { WorkspaceScope } from "./scope";
-import { directoryKey, sharedDirectories, displayTitle, newestCreated } from "./navigation";
-import { preferences, bookmarks } from "./Preferences";
+import {
+  archiveDestination,
+  directoryKey,
+  sharedDirectories,
+  displayTitle,
+  newestCreated,
+} from "./navigation";
+import { preferences, bookmarks, removedWorkspaces } from "./Preferences";
 import { Text, View } from "react-native";
 import {
   useSettings,
@@ -28,7 +34,7 @@ import {
   type PluginSidebarViewProps,
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
-import { FlatList } from "@getpaseo/plugin/client/ui";
+import { FlatList, useToast } from "@getpaseo/plugin/client/ui";
 import { ApprovalWatch, type Requests } from "./approvals";
 import { activity, needsAttention, workspaceApproval } from "./status";
 
@@ -45,6 +51,22 @@ export function Threads(view: PluginSidebarViewProps) {
   const settings = useSettings(preferences);
   const flags = settings.status === "ready" ? settings.values : null;
   const pins = useSettings(bookmarks);
+  const removal = useSettings(removedWorkspaces);
+  const removed = new Set(removal.status === "ready" ? removal.values.keys : []);
+  const toast = useToast();
+  async function changeRemoval(ref: WorkspaceRef, hide: boolean) {
+    if (removal.status !== "ready" || removal.saving)
+      throw new Error("侧栏设置暂不可写，请稍后重试");
+    if (removed.has(ref.key) === hide) return;
+    const keys = new Set(removed);
+    if (hide) keys.add(ref.key);
+    else keys.delete(ref.key);
+    if (!(await removal.save({ keys: [...keys] }, removal.revision))) {
+      void removal.reload();
+      throw new Error("侧栏设置有变化，请重试");
+    }
+    toast.show(hide ? "已从本设备的「全部」移除，可在「筛选与排序」里恢复" : "已恢复到「全部」");
+  }
   const projectsPinned = new Set(pins.status === "ready" ? pins.values.projects : []);
   const agentsPinned = new Set(pins.status === "ready" ? pins.values.agents : []);
   const [hostChoice, selectHost] = useState<string | null>(null);
@@ -94,12 +116,16 @@ export function Threads(view: PluginSidebarViewProps) {
     return { name, path, ref, host, matched };
   });
   const matchingProjects = new Set(catalog.filter((p) => p.matched).map((p) => p.ref.key));
+  const [finished, archived] = useState<WorkspaceRef | null>(null);
+  const [awaitingSync, waitForSync] = useState<Set<string>>(empty);
   const workspaceGroups = useWorkspaces({
     where: (w) => !w.background,
     orderBy: newestCreated,
     groupBy: (w) => {
+      if (awaitingSync.has(w.ref.key) || w.ref.key === finished?.key) return ["syncing"];
       if (hostId && hostId !== w.hostId) return ["ordered", "project/" + (w.project?.key ?? "")];
       const keys = ["ordered", "all", "project/" + (w.project?.key ?? "")];
+      if (w.indicator === "done" && !w.archivingAt && online(w.hostId)) keys.push("idle");
       if (w.directory) keys.push("dir/" + directoryKey(w.hostId, w.directory));
       if (w.pinnedAt) keys.push("pinned");
       if (w.diffStat && w.diffStat.additions + w.diffStat.deletions > 0) keys.push("dirty");
@@ -116,6 +142,29 @@ export function Threads(view: PluginSidebarViewProps) {
     },
   });
   const groups = new Map(workspaceGroups.map((g) => [g.key, g.items]));
+  // Only bridge a confirmed archive until the active-workspace feed catches
+  // up. An unarchive from Paseo should come back without a local restore.
+  const history = useRef<{ current?: string; previous?: string }>({});
+  useLayoutEffect(() => {
+    const active = view.active.workspace;
+    const syncing = groups.get("syncing") ?? [];
+    if (finished || syncing.length !== awaitingSync.size) {
+      waitForSync(new Set(syncing.map((ref) => ref.key)));
+    }
+    if (finished) {
+      archived(null);
+      const next = archiveDestination(
+        finished,
+        active,
+        history.current.previous,
+        groups.get("idle") ?? [],
+        removed,
+      );
+      if (next) view.navigation.openWorkspace(next);
+    }
+    if (active && active.key !== history.current.current)
+      history.current = { current: active.key, previous: history.current.current };
+  });
   const shared = sharedDirectories(workspaceGroups);
   const pinned = new Set(groups.get("pinned")?.map((w) => w.key));
   const visible = new Set(groups.get("all")?.map((w) => w.key));
@@ -180,6 +229,8 @@ export function Threads(view: PluginSidebarViewProps) {
     if (!group.key.startsWith("project/")) continue;
     const list: TreeEntry[] = [];
     for (const ref of [...group.items].sort(priority(pinned))) {
+      // Removing a tree row must never conceal a pending request or a running task.
+      if (!allowed && removed.has(ref.key)) continue;
       const agents = (byWorkspace.get("match/" + ref.key) ?? []).filter(
         (a) => !allowed || allowed.has(a.key) || (online(a.hostId) && kept.has(a.key)),
       );
@@ -234,7 +285,8 @@ export function Threads(view: PluginSidebarViewProps) {
         online: online(ref.hostId),
         pinned: projectsPinned.has(ref.key),
         visible:
-          (!hostId || hostId === ref.hostId) && (byProject.has(ref.key) || (!allowed && matched)),
+          (!hostId || hostId === ref.hostId) &&
+          (byProject.has(ref.key) || (!allowed && !!query && matched)),
         rank: newest ? (ranks.get(newest.key) ?? Infinity) : Infinity,
       };
     }),
@@ -297,6 +349,8 @@ export function Threads(view: PluginSidebarViewProps) {
         view={view}
         rename={rename}
         cleanup={showCleanup}
+        remove={(ref) => changeRemoval(ref, true)}
+        archived={archived}
         fold={(key) => {
           if (item.kind === "host" && item.expanded) keepHeader(key);
           toggle([key]);
@@ -307,12 +361,17 @@ export function Threads(view: PluginSidebarViewProps) {
       />
     );
   }
-  const noItems = filter === "全部" ? "还没有项目" : "暂无" + filter + "的会话";
+  const noItems = filter === "全部" ? "暂无可见工作区" : "暂无" + filter + "的会话";
 
   return (
     <View style={[flex, { paddingHorizontal: 9, gap: 2 }]}>
       {cleanup ? (
-        <WorkspaceCleanup target={cleanup} view={view} close={() => showCleanup(null)} />
+        <WorkspaceCleanup
+          target={cleanup}
+          view={view}
+          archived={archived}
+          close={() => showCleanup(null)}
+        />
       ) : null}
       {view.active.workspace ? <WorkspaceScope reference={view.active.workspace} /> : null}
       {approvals.map((workspace) => (
@@ -335,6 +394,17 @@ export function Threads(view: PluginSidebarViewProps) {
           retainedCount={retainedCount}
           hostId={hostId}
           hosts={machines}
+          removed={(groups.get("all") ?? [])
+            .filter((ref) => removed.has(ref.key))
+            .map((ref) => {
+              const agents = byWorkspace.get("all/" + ref.key);
+              return {
+                ref,
+                host: hostName(ref.hostId),
+                single: compact && agents?.length === 1 ? agents[0] : undefined,
+              };
+            })}
+          restore={(ref) => changeRemoval(ref, false)}
           hostFold={
             hostKeys.length > 1
               ? {

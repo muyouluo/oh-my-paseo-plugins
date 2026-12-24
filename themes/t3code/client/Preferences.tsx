@@ -38,6 +38,12 @@ export const bookmarks = defineSettings({
     agents: z.array(z.string()).default([]),
   }),
 });
+export const removedWorkspaces = defineSettings({
+  id: "removed-workspaces",
+  scope: "device",
+  version: 1,
+  schema: z.object({ keys: z.array(z.string()).default([]) }),
+});
 const progress = defineSettings({
   id: "reviewed",
   scope: "device",

@@ -7,6 +7,7 @@ import { choices, groupFor, groups, symbolNames } from "./themes/t3code/client/s
 import { projectRows, entryKey, groupByHost, taskRows, workspaceRows } from "./themes/t3code/client/entries.ts";
 import { applyModel, discovering, availableModels } from "./themes/t3code/client/models.ts";
 import {
+  archiveDestination,
   newestCreated,
   directoryKey,
   displayTitle,
@@ -569,6 +570,18 @@ function verifySidebar() {
   ]);
   assert.deepEqual([...grouped.keys()], ["a", "b"]);
   assert.deepEqual(flip(flip(["a"], "b"), "b"), ["a"]);
+  const archived = { hostId: "home", key: "one" };
+  const remote = { hostId: "office", key: "office/two" };
+  const idle = { hostId: "home", key: "two" };
+  const prior = { hostId: "home", key: "three" };
+  const ready = [remote, archived, idle, prior];
+  const next = (active, excluded = []) =>
+    archiveDestination(archived, active, prior.key, ready, new Set(excluded));
+  assert.equal(next(archived), prior);
+  assert.equal(next(archived, [prior.key]), idle);
+  assert.equal(next(archived, [prior.key, idle.key]), undefined);
+  assert.equal(next(null), undefined);
+  assert.equal(next(idle), undefined);
   assert.equal(displayTitle({ title: "original", metadata: { "t3code.alias": "alias" } }), "alias");
   assert.equal(displayTitle({ title: "original", metadata: {} }), "original");
 }

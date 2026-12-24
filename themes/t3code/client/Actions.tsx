@@ -30,6 +30,8 @@ type Common = {
 export type WorkspaceTarget = Common & {
   ref: WorkspaceRef;
   rename: () => void;
+  remove: () => Promise<void>;
+  archived: () => void;
   cleanup: (name: string) => void;
   branch?: string | null;
   shared: boolean;
@@ -578,6 +580,7 @@ export function Options({
                 },
                 !online,
               )}
+              {action("从侧栏移除", "EyeOff", () => void perform(group.remove))}
               {action("归档工作区", "Archive", () => go("archive"), !online)}
               {action(
                 "删除工作区",
@@ -675,6 +678,7 @@ export function Options({
                   confirm,
                   () => version.current === at,
                 );
+                confirm.archived();
                 toast.show(confirm.host + " · 工作区「" + shortName(confirm.name) + "」已归档");
               }),
             !online,

@@ -27,6 +27,8 @@ type Props = {
   view: Sidebar;
   rename: (ref: WorkspaceRef) => void;
   cleanup: (target: CleanupTarget) => void;
+  remove: (ref: WorkspaceRef) => Promise<void>;
+  archived: (ref: WorkspaceRef) => void;
   fold: (key: string) => void;
   onOpen: (key: string) => void;
   showProvider: boolean;
@@ -527,6 +529,8 @@ function Workspace({
   fold,
   rename,
   cleanup,
+  remove,
+  archived,
   onOpen,
   showProvider,
   single = item.single,
@@ -555,8 +559,11 @@ function Workspace({
     worktree: workspace.kind === "worktree",
     diff: online ? workspace.diffStat : null,
     rename: () => rename(ref),
+    remove: () => remove(ref),
+    archived: () => archived(ref),
     cleanup: (label) =>
       cleanup({
+        ref,
         host,
         name: label,
         count,
@@ -703,6 +710,8 @@ export function SidebarRow({
   view,
   rename,
   cleanup,
+  remove,
+  archived,
   fold,
   onOpen,
   showProvider,
@@ -711,7 +720,7 @@ export function SidebarRow({
   if (item.kind === "host") return <HostRow item={item} view={view} fold={fold} />;
   if (item.kind === "project" || item.kind === "source")
     return <Project item={item} view={view} fold={fold} multi={multi} />;
-  const actions = { view, fold, rename, cleanup, onOpen, showProvider };
+  const actions = { view, fold, rename, cleanup, remove, archived, onOpen, showProvider };
   if (item.kind === "workspace") return <Workspace item={item} {...actions} />;
   if (item.workspace) return <Workspace item={item.workspace} single={item} {...actions} />;
   return <Conversation item={item} view={view} onOpen={onOpen} showProvider={showProvider} />;
