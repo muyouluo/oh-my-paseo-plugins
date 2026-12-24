@@ -1,15 +1,15 @@
 {
   "id": "t3code",
   "name": "T3 Code",
-  "description": "在一个侧栏管理多台主机的会话，在对话中审阅代码改动。",
+  "description": "跨主机筛选会话、归档工作区，确认后可永久删除单条会话。在对话中审阅代码改动。",
   "translations": {
     "en": {
       "name": "T3 Code",
-      "description": "Enable the sidebar in plugin settings. Manage sessions across hosts, review edits inline and name workspaces on creation. Includes both themes. Chinese UI."
+      "description": "Filter sessions across hosts, archive workspaces and permanently delete individual sessions with confirmation. Includes inline code review and both themes. Chinese UI."
     },
     "zh-CN": {
       "name": "T3 Code",
-      "description": "在一个侧栏管理多台主机的会话，在对话中审阅代码改动。"
+      "description": "跨主机筛选会话、归档工作区，确认后可永久删除单条会话。在对话中审阅代码改动。"
     }
   },
   "media": ["light.png", "dark.png"],

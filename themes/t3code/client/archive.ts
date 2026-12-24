@@ -1,4 +1,5 @@
 import type { AgentRef, WorkspaceRef, getPaseoClient } from "@getpaseo/plugin/client";
+import { checkSession, sameDirectory, type SessionIdentity } from "../shared/sessionGuard";
 
 type Api = ReturnType<typeof getPaseoClient>;
 type Session = { ref: AgentRef; workspaceId: string; path: string };
@@ -9,7 +10,7 @@ type Workspace = { ref: WorkspaceRef; path: string; worktree: boolean };
 const active = new Set<string>();
 async function exclusive(host: string, workspace: string, fn: () => Promise<void>) {
   const key = JSON.stringify([host, workspace]);
-  if (active.has(key)) throw new Error("这个工作区正在归档，请稍候");
+  if (active.has(key)) throw new Error("这个工作区正在归档或删除会话，请稍候");
   active.add(key);
   try {
     await fn();
@@ -18,61 +19,41 @@ async function exclusive(host: string, workspace: string, fn: () => Promise<void
   }
 }
 
-export function archiveSession(api: Api, target: Session, stillEligible: () => boolean) {
+export type RemoveSession = (target: SessionIdentity) => Promise<{ deletedId: string }>;
+
+function runSessionAction(
+  api: Api,
+  target: Session,
+  stillEligible: () => boolean,
+  action: "archive" | RemoveSession,
+) {
   const { ref, workspaceId, path } = target;
   return exclusive(ref.hostId, workspaceId, async () => {
     const handle = api.agents.ref(ref.id);
-    // Paseo reports this specific error when a provider has no inventory,
-    // e.g. a closed, stored session. Its live snapshot still reports waitingOn.
-    const [fresh, queue, background] = await Promise.all([
-      handle.refresh().catch(() => {
-        throw new Error("无法确认会话状态，请检查主机连接");
-      }),
-      handle.queue.list({ timeout: 5000 }).catch(() => {
-        throw new Error("无法确认消息队列，请检查主机连接和版本");
-      }),
-      handle.backgroundWork.list({ timeout: 5000 }).catch((error: unknown) => {
-        if (error instanceof Error && error.message === "Background work inventory is unavailable")
-          return null;
-        throw new Error("无法确认后台任务，请检查主机连接和版本");
-      }),
-    ]);
-    const agent = fresh?.agent;
-    if (
-      !agent ||
-      agent.archivedAt ||
-      agent.id !== ref.id ||
-      agent.workspaceId !== workspaceId ||
-      agent.cwd !== path ||
-      handle.address.serverId !== ref.hostId ||
-      agent.background ||
-      agent.internal
-    ) {
-      throw new Error("会话位置或状态已改变，请重新选择");
+    const identity = { hostId: ref.hostId, agentId: ref.id, workspaceId, path };
+    await checkSession(handle, identity);
+    if (!stillEligible()) throw new Error("会话状态已改变，已取消操作");
+    if (action !== "archive") {
+      const result = await action(identity);
+      if (result.deletedId !== ref.id) throw new Error("未收到删除确认，请检查会话状态");
+      return;
     }
-    if (agent.pendingPermissions.length || agent.attentionReason === "permission")
-      throw new Error("请先处理会话中的审批请求");
-    if (
-      (agent.status !== "idle" && agent.status !== "closed") ||
-      agent.activeTurn ||
-      agent.nextTurnPending
-    )
-      throw new Error("会话尚未空闲，请稍后再试");
-    if (agent.requiresAttention) throw new Error("请先查看会话中的新消息或错误");
-    if (
-      background?.length ||
-      agent.backgroundWork?.count ||
-      agent.waitingOn ||
-      ("localWaitingOn" in agent && agent.localWaitingOn)
-    )
-      throw new Error("会话仍有后台任务，请等任务结束后再归档");
-    if (background === null && agent.waitingOn !== 0 && agent.backgroundWork?.count !== 0)
-      throw new Error("主机未提供后台任务状态，已取消归档");
-    if (queue.held || queue.items.length) throw new Error("请先处理会话中的消息队列");
-    if (!stillEligible()) throw new Error("会话状态已改变，已取消归档");
     const result = await handle.archive();
     if (!result.archivedAt) throw new Error("未收到归档确认，请检查会话状态");
   });
+}
+
+export function archiveSession(api: Api, target: Session, stillEligible: () => boolean) {
+  return runSessionAction(api, target, stillEligible, "archive");
+}
+
+export function deleteSession(
+  api: Api,
+  target: Session,
+  stillEligible: () => boolean,
+  remove: RemoveSession,
+) {
+  return runSessionAction(api, target, stillEligible, remove);
 }
 
 export function archiveWorkspace(api: Api, target: Workspace, stillEligible: () => boolean) {
@@ -83,7 +64,7 @@ export function archiveWorkspace(api: Api, target: Workspace, stillEligible: () 
     if (
       !live ||
       live.id !== ref.id ||
-      live.workspaceDirectory !== path ||
+      !sameDirectory(live.workspaceDirectory, path) ||
       live.archivingAt ||
       (live.workspaceKind === "worktree") !== worktree ||
       !stillEligible()

@@ -13,8 +13,8 @@
       "id": "t3code",
       "name": "T3 Code",
       "path": "themes/t3code",
-      "summary": "Turn on the sidebar in plugin settings. Keep projects on different hosts separate, filter sessions and review edits by turn. Includes dark and light themes and a workspace naming hook. Chinese interface.",
-      "summaryZh": "在插件设置中开启侧栏。不同主机的同名项目分开显示，可筛选运行中和待处理会话，悬停即可归档单条会话。按轮审阅代码并选行引用。含深浅主题和工作区命名钩子。",
+      "summary": "Enable the sidebar in plugin settings. Filter sessions across hosts, archive workspaces or permanently delete a single session with confirmation. Includes inline code review, workspace naming and both themes. Chinese interface.",
+      "summaryZh": "在插件设置中开启侧栏。跨主机筛选会话，归档工作区，或确认后永久删除单条会话。支持按轮审阅代码、选行引用、工作区命名和深浅主题。",
       "preview": "dark.png"
     },
     {

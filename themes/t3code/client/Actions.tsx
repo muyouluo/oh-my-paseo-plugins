@@ -5,6 +5,7 @@ import { DesktopMenu, type Anchor } from "./DesktopMenu";
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import {
   getPaseoClient,
+  useRpc,
   useSettings,
   type WorkspaceRef,
   type ProjectRef,
@@ -13,7 +14,8 @@ import {
 } from "@getpaseo/plugin/client";
 import { bookmarks } from "./Preferences";
 import { aliasKey, flip } from "./navigation";
-import { archiveSession, archiveWorkspace } from "./archive";
+import { archiveSession, archiveWorkspace, deleteSession, type RemoveSession } from "./archive";
+import { removeSession } from "../shared/deleteSession";
 import { row, flex } from "./Changes";
 
 type Common = {
@@ -265,11 +267,28 @@ export function ActionRow({
       </View>
       {anchor ? (
         <Options
-          key={JSON.stringify([target.ref.key, workspace?.ref.key, workspace?.count])}
+          key={JSON.stringify([
+            target.ref.key,
+            target.path,
+            session?.workspaceId,
+            workspace?.ref.key,
+            workspace?.count,
+          ])}
           view={view}
           target={target}
           anchor={anchor === "sheet" ? null : anchor}
           archiveAgent={archiveAgent}
+          deleteAgent={async (item, remove) => {
+            const at = version.current;
+            if (item.blockedReason) throw new Error(item.blockedReason);
+            await deleteSession(
+              getPaseoClient(item.ref.hostId),
+              item,
+              () => version.current === at,
+              remove,
+            );
+            toast.show(item.host + " · 已删除会话「" + shortName(item.name) + "」");
+          }}
           archiveGroup={async (group) => {
             const at = version.current;
             await archiveWorkspace(
@@ -301,15 +320,18 @@ function Options({
   target,
   anchor,
   close,
+  deleteAgent,
   archiveAgent,
   archiveGroup,
 }: Props & {
   anchor: Anchor | null;
   close: () => void;
+  deleteAgent: (item: SessionTarget, remove: RemoveSession) => Promise<void>;
   archiveAgent: (item: SessionTarget) => Promise<void>;
   archiveGroup: (item: WorkspaceTarget) => Promise<void>;
 }) {
   const pins = useSettings(bookmarks);
+  const remove = useRpc(removeSession);
   const session = "alias" in target ? target : undefined;
   const group = workspaceOf(target);
   const { online, host } = target;
@@ -317,7 +339,7 @@ function Options({
   const sm = view.theme.fontSize?.sm ?? 12;
   const base = view.theme.fontSize?.base ?? 14;
   const toast = useToast();
-  const [page, go] = useState<"actions" | "archive" | "alias">("actions");
+  const [page, go] = useState<"actions" | "archive" | "delete" | "alias">("actions");
   const [name, input] = useState(session?.alias ?? "");
   const [editingAlias, focusAlias] = useState(false);
   const [expanded, expand] = useState(false);
@@ -428,8 +450,9 @@ function Options({
     );
   }
   const confirm = page === "archive" ? group : undefined;
+  const deleting = page === "delete" ? session : undefined;
   const detail = confirm ?? target;
-  const full = !!confirm || expanded;
+  const full = !!confirm || !!deleting || expanded;
   const diff = group?.diff;
   const title = (!confirm && session?.alias) || detail.name;
   const divider = (
@@ -474,7 +497,7 @@ function Options({
           {group?.worktree ? " · Worktree" : null}
           {group?.branch ? " · " + group.branch : null}
         </Text>
-        {confirm ? (
+        {confirm || deleting ? (
           <Text selectable style={{ color: c.foregroundMuted, fontSize: sm }}>
             {detail.path}
           </Text>
@@ -516,6 +539,13 @@ function Options({
                 "Archive",
                 () => void perform(() => archiveAgent(session)),
                 !online || !!session.blockedReason,
+              )}
+              {action(
+                "删除会话",
+                "Trash2",
+                () => go("delete"),
+                !online || !!session.blockedReason,
+                true,
               )}
               {group ? divider : null}
               {group && group.name !== title ? (
@@ -566,10 +596,26 @@ function Options({
             </>
           ) : null}
         </>
+      ) : deleting ? (
+        <>
+          <Text style={{ color: c.statusDanger, fontSize: base, padding: 10 }}>
+            将永久删除这条 Paseo
+            会话及其历史，所有设备同步，无法从归档恢复。工作区、文件和其他会话会保留。
+          </Text>
+          {action(
+            "确认永久删除",
+            "Trash2",
+            () => void perform(() => deleteAgent(deleting, remove)),
+            !online || !!deleting.blockedReason,
+            true,
+            "确认永久删除会话 · " + host + " · " + deleting.name,
+          )}
+        </>
       ) : confirm ? (
         <>
           <Text style={{ color: c.statusWarning, fontSize: base, padding: 10 }}>
-            将归档整个工作区{confirm.count ? "和全部 " + confirm.count + " 个会话" : ""}。
+            将归档整个工作区{confirm.count ? "和全部 " + confirm.count + " 个会话" : ""}
+            ，从侧栏移除。
             {confirm.count > confirm.visibleCount
               ? "其中 " + (confirm.count - confirm.visibleCount) + " 个会话未在当前筛选中显示。"
               : ""}

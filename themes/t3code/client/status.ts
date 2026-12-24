@@ -16,14 +16,15 @@ export function activity(agent: Activity, online: boolean) {
 }
 
 // Use the same eligibility for the hover shortcut and the context menu.
-// The host rechecks the actual session and queue before archiving.
+// Recheck the actual session and queue before archiving or deleting.
 export function archiveBlockedReason(agent: Activity, online: boolean, pending: boolean) {
   if (!online) return "请先连接主机";
   if (pending || agent.attentionReason === "permission") return "请先处理会话中的输入或审批请求";
-  if (agent.status === "running" || agent.status === "initializing") return "运行结束后可归档";
+  if (agent.status === "running" || agent.status === "initializing")
+    return "运行结束后可归档或删除";
   if (agent.requiresAttention) return "请先查看会话中的新消息或错误";
   if (agent.backgroundWork.count) return "请先等待后台任务结束";
-  if (agent.status !== "idle" && agent.status !== "closed") return "会话空闲后可归档";
+  if (agent.status !== "idle" && agent.status !== "closed") return "会话空闲后可归档或删除";
 }
 
 export function needsAttention(status: ReturnType<typeof activity>) {

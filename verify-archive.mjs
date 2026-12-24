@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { archiveSession, archiveWorkspace } from "./themes/t3code/client/archive.ts";
+import { registerHooks } from "node:module";
+
+// Resolve the plugin's extensionless TS import in Node's native test runner.
+const resolver = registerHooks({
+  resolve(specifier, context, next) {
+    return next(specifier === "../shared/sessionGuard" ? specifier + ".ts" : specifier, context);
+  },
+});
+const { archiveSession, archiveWorkspace, deleteSession } =
+  await import("./themes/t3code/client/archive.ts");
+resolver.deregister();
 
 const workspace = { ref: { hostId: "home", id: "w" }, path: "/project", worktree: true };
 const session = {
@@ -66,6 +76,46 @@ for (const status of ["idle", "closed"]) {
 const noInventory = async () => {
   throw new Error("Background work inventory is unavailable");
 };
+
+// The app renders normalized paths, while refresh returns the daemon's native spelling.
+for (const [path, native] of [
+  ["C:/Projects/Repo", "c:\\Projects\\Repo\\"],
+  ["//host/share/Repo", "\\\\host\\share\\Repo"],
+  ["C:/Projects/Repo", "\\\\?\\C:\\Projects\\Repo"],
+]) {
+  const { api, group, agent, calls } = fixture();
+  const original = await group.refresh();
+  group.refresh = async () => ({ ...original, workspaceDirectory: native });
+  agent.refresh = async () => ({ agent: { ...idle, cwd: native } });
+  await archiveWorkspace(api, { ...workspace, path }, ready);
+  await archiveSession(api, { ...session, path }, ready);
+  assert.deepEqual(calls, [[], []]);
+}
+
+{
+  const { api, group, calls } = fixture();
+  const original = await group.refresh();
+  group.refresh = async () => ({ ...original, workspaceDirectory: "/Project" });
+  await assert.rejects(archiveWorkspace(api, workspace, ready));
+  assert.deepEqual(calls, []);
+}
+
+{
+  const { api, agent, calls } = fixture();
+  const deleted = [];
+  const remove = async (input) => {
+    deleted.push(input);
+    return { deletedId: input.agentId };
+  };
+  await deleteSession(api, session, ready, remove);
+  assert.deepEqual(deleted, [{ hostId: "home", agentId: "s", workspaceId: "w", path: "/project" }]);
+  await assert.rejects(deleteSession(api, session, ready, async () => ({ deletedId: "wrong" })));
+  await assert.rejects(deleteSession(api, session, () => false, remove));
+  agent.queue.list = async () => ({ held: false, items: [{}] });
+  await assert.rejects(deleteSession(api, session, ready, remove));
+  assert.equal(deleted.length, 1);
+  assert.deepEqual(calls, [], "delete never archives the session or workspace");
+}
 for (const status of ["closed", "idle"]) {
   for (const state of [{ waitingOn: 0 }, { backgroundWork: { count: 0 } }]) {
     const { api, agent, calls } = fixture();
@@ -121,6 +171,7 @@ for (const change of [
   const { api, agent, calls } = fixture();
   agent.refresh = async () => ({ agent: { ...idle, ...change } });
   await assert.rejects(archiveSession(api, session, ready), Error, JSON.stringify(change));
+  await assert.rejects(deleteSession(api, session, ready, async () => calls.push("delete")));
   assert.deepEqual(calls, []);
 }
 
@@ -154,6 +205,7 @@ for (const setup of [
   const { api, agent, calls } = fixture();
   setup(agent);
   await assert.rejects(archiveSession(api, session, ready));
+  await assert.rejects(deleteSession(api, session, ready, async () => calls.push("delete")));
   assert.deepEqual(calls, []);
 }
 
@@ -165,6 +217,7 @@ for (const setup of [
   const request = Promise.withResolvers();
   agent.refresh = () => request.promise;
   const first = archiveSession(api, session, () => available);
+  await assert.rejects(deleteSession(api, session, ready, async () => calls.push("delete")));
   await assert.rejects(archiveSession(api, session, ready), /正在归档/);
   await assert.rejects(archiveWorkspace(api, workspace, ready), /正在归档/);
   available = false;

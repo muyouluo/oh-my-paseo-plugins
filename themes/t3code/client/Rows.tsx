@@ -492,6 +492,11 @@ function Workspace({
         </Text>
       ) : null}
       {item.stats ? <GitStat view={view} diff={workspace.diffStat} /> : null}
+      {online && !count && !status ? (
+        <Text style={{ marginLeft: 8, fontSize: fontSize?.sm ?? 12, color: ink.detail }}>
+          无会话
+        </Text>
+      ) : null}
       {visibleCount ? (
         <Text
           numberOfLines={1}
