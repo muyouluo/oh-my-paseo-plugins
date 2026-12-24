@@ -4,10 +4,9 @@ import "./verify-colors.mjs";
 import "./verify-review.mjs";
 import "./verify-switcher.mjs";
 import { choices, groupFor, groups, symbolNames } from "./themes/t3code/client/symbols.ts";
-import { projectRows, entryKey, groupByHost, taskRows } from "./themes/t3code/client/entries.ts";
+import { projectRows, entryKey, groupByHost, taskRows, workspaceRows } from "./themes/t3code/client/entries.ts";
 import { applyModel, discovering, availableModels } from "./themes/t3code/client/models.ts";
 import {
-  mergeSingle,
   newestCreated,
   directoryKey,
   displayTitle,
@@ -17,7 +16,7 @@ import {
 import { namedRequest, titleKey } from "./themes/t3code/shared/naming.ts";
 import fs from "node:fs";
 import assert from "node:assert/strict";
-import { reviewTarget, appendQuote, undoQuote } from "./themes/t3code/client/session.ts";
+import { focusedAgent, reviewTarget, appendQuote, undoQuote } from "./themes/t3code/client/session.ts";
 import {
   activity,
   activityTime,
@@ -476,6 +475,26 @@ function verifyProjectListing() {
     hasChildren: true,
   };
   const agent = { kind: "agent", ref: { key: "a", hostId: "Home" }, workspace: group };
+  const oneChat = { ...group, count: 1 };
+  const child = { ...agent, workspace: undefined };
+  const compact = workspaceRows(oneChat, [child], true, false);
+  assert.equal(compact.length, 1);
+  assert.equal(compact[0].kind, "workspace");
+  assert.equal(compact[0].single.ref, child.ref);
+  assert.equal(entryKey(compact[0]), entryKey(group));
+  assert.deepEqual(workspaceRows(oneChat, [child], false, false), [oneChat, child]);
+  assert.deepEqual(workspaceRows(group, [child], true, false), [group, child]);
+  const empty = { ...group, count: 0, hasChildren: false };
+  assert.deepEqual(workspaceRows(empty, [], true, false), [empty]);
+  assert.equal(taskRows(workspaceRows(oneChat, [child], true, true), false)[0].kind, "agent");
+  const tabs = [
+    { id: "first", panelId: "paseo/agent", params: { agentId: "a" } },
+    { id: "second", panelId: "paseo/agent", params: { agentId: "b" } },
+    { id: "review", panelId: "t3code/review", params: { agentId: "a" } },
+  ];
+  for (const [focusedTabId, expected] of [
+    ["first", "a"], ["second", "b"], ["review", null], ["closed", null], [null, null],
+  ]) assert.equal(focusedAgent({ tabs, focusedTabId }), expected);
   const inbox = taskRows([rows[1], rows[2], group, agent], true);
   assert.equal(inbox.length, 1);
   assert.equal(inbox[0].workspace.context, "dev/Orbit");
@@ -522,10 +541,6 @@ function verifyProjectListing() {
 }
 verifyProjectListing();
 function verifySidebar() {
-  assert(mergeSingle(true, 1, 1));
-  assert(!mergeSingle(false, 1, 1));
-  assert(!mergeSingle(true, 2, 1)); // Filtering must not hide the workspace.
-  assert(!mergeSingle(true, 0, 0));
   const row = (key, day) => ({
     ref: { key },
     createdAt: "2026-12-" + day,

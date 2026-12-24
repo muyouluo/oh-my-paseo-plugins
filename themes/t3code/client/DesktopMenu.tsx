@@ -14,7 +14,7 @@ export function DesktopMenu({
   close,
   children,
 }: {
-  view: PluginSidebarViewProps;
+  view: Pick<PluginSidebarViewProps, "theme">;
   anchor: Anchor;
   close: () => void;
   children: ReactNode;

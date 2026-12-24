@@ -11,6 +11,8 @@ export type Group = Extra & {
   unresolved: boolean;
   count: number;
   visibleCount: number;
+  // One-click destination of a compact workspace, never its action target.
+  single?: Session;
   // Only task views show a second line. Unassigned workspaces have no project name.
   context?: string;
 };
@@ -43,6 +45,21 @@ export type HostEntry = Host & {
 };
 export type TreeEntry = Group | Session | ProjectEntry;
 export type Entry = TreeEntry | HostEntry;
+
+export function workspaceRows(
+  workspace: Group,
+  sessions: Session[],
+  compact: boolean,
+  tasks: boolean,
+): (Group | Session)[] {
+  if (tasks) return [workspace, ...sessions.map((item) => ({ ...item, workspace }))];
+  // Matching one of several conversations still needs a separate parent row.
+  if (compact && workspace.count === 1 && sessions.length === 1) {
+    return [{ ...workspace, single: sessions[0], hasChildren: false }];
+  }
+  if (!workspace.expanded) return [workspace];
+  return [workspace, ...sessions];
+}
 
 export function entryKey(item: Entry) {
   if (item.kind === "host") return item.foldKey;
@@ -109,7 +126,7 @@ export function groupByHost(
 }
 
 // The task queue consumes the fully expanded tree. Preserve the exact workspace
-// for actions even when its header is omitted or its project has a namesake.
+// for context even when its header is omitted or its project has a namesake.
 export function taskRows(tree: readonly TreeEntry[], showRequests: boolean) {
   const result: (Group | Session)[] = [];
   let context = "";

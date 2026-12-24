@@ -1,10 +1,11 @@
-import { fieldOutline, hint, navigateMenu } from "./web";
+import { fieldOutline, hint, menuKeys, navigateMenu } from "./web";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { View, Pressable, Text, type GestureResponderEvent } from "react-native";
 import { DesktopMenu, type Anchor } from "./DesktopMenu";
-import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import {
   getPaseoClient,
+  useAgent,
   useRpc,
   useSettings,
   type WorkspaceRef,
@@ -13,8 +14,9 @@ import {
   type PluginSidebarViewProps,
 } from "@getpaseo/plugin/client";
 import { bookmarks } from "./Preferences";
+import { activityTime, archiveBlockedReason } from "./status";
 import { aliasKey, flip } from "./navigation";
-import { archiveSession, archiveWorkspace, deleteSession, type RemoveSession } from "./archive";
+import { archiveSession, archiveWorkspace, deleteSession } from "./archive";
 import { removeSession } from "../shared/deleteSession";
 import { row, flex } from "./Changes";
 
@@ -43,13 +45,13 @@ type SessionTarget = Common & {
   provider: string;
   lastActivity?: string;
   blockedReason: string | undefined;
-  workspace?: WorkspaceTarget;
+  child: boolean;
 };
 type Target =
   | WorkspaceTarget
   | SessionTarget
-  | (Common & { ref: ProjectRef; editIcon: () => void });
-type Props = { view: PluginSidebarViewProps; target: Target };
+  | (Common & { ref: ProjectRef; editIcon: () => void; create: () => void });
+type Props = { view: Pick<PluginSidebarViewProps, "theme" | "layout">; target: Target };
 type CommandEvent = {
   clientX?: number;
   clientY?: number;
@@ -58,8 +60,46 @@ type CommandEvent = {
 };
 const labels = { agent: "会话", workspace: "工作区", project: "项目" };
 
-function workspaceOf(target: Target) {
-  return "rename" in target ? target : "alias" in target ? target.workspace : undefined;
+export function useSessionInfo(ref: AgentRef | string) {
+  return useAgent(ref, (a) => ({
+    ref: a.ref,
+    status: a.status,
+    workspaceId: a.workspaceId,
+    attentionReason: a.attentionReason,
+    requiresAttention: a.requiresAttention,
+    backgroundWork: a.backgroundWork,
+    lastActivityAt: a.lastActivityAt,
+    provider: a.provider,
+    title: a.title || a.model || a.provider,
+    alias: typeof a.metadata[aliasKey] === "string" ? a.metadata[aliasKey].trim() : "",
+    cwd: a.cwd,
+    child: !!a.parentAgentId,
+    background: a.background,
+  }));
+}
+
+export function sessionTarget(
+  agent: NonNullable<ReturnType<typeof useSessionInfo>>,
+  host: string,
+  online: boolean,
+  pinned: boolean,
+  pending: boolean,
+): SessionTarget {
+  return {
+    ref: agent.ref,
+    name: agent.alias || agent.title,
+    originalTitle: agent.title,
+    path: agent.cwd,
+    online,
+    host,
+    pinned,
+    alias: agent.alias,
+    workspaceId: agent.workspaceId,
+    provider: agent.provider,
+    lastActivity: activityTime(agent.lastActivityAt),
+    blockedReason: archiveBlockedReason(agent, online, pending),
+    child: agent.child,
+  };
 }
 
 function shortName(name: string) {
@@ -93,6 +133,44 @@ export function rowPress(open: () => void) {
   };
 }
 
+function useActions(target: Target) {
+  const toast = useToast();
+  const version = useRef(0);
+  const armed = useRef<number | null>(null);
+  const session = "alias" in target ? target : undefined;
+  const workspace = "rename" in target ? target : undefined;
+  useLayoutEffect(() => {
+    return () => {
+      version.current++;
+      armed.current = null;
+    };
+  }, [
+    target.ref.key,
+    target.path,
+    target.online,
+    session?.workspaceId,
+    session?.blockedReason,
+    workspace?.count,
+    workspace?.worktree,
+  ]);
+
+  async function archiveAgent(item: SessionTarget) {
+    const at = version.current;
+    if (item.blockedReason) throw new Error(item.blockedReason);
+    await archiveSession(getPaseoClient(item.ref.hostId), item, () => at === version.current);
+    lastArchiveAt = Date.now();
+    toast.show(
+      item.host +
+        " · 已归档「" +
+        shortName(item.name) +
+        "」。在原工作区的「命令中心 → 已归档」恢复",
+      { durationMs: 5200 },
+    );
+  }
+
+  return { version, armed, archiveAgent, toast };
+}
+
 export function ActionRow({
   view,
   target,
@@ -110,32 +188,14 @@ export function ActionRow({
   const [anchor, show] = useState<Anchor | "sheet" | null>(null);
   const [touching, touch] = useState(false);
   const [busy, setBusy] = useState(false);
-  const toast = useToast();
   const container = useRef<View>(null);
   const menuRef = useRef<View>(null);
-  const version = useRef(0);
-  const armed = useRef<number | null>(null);
+  const { version, armed, archiveAgent, toast } = useActions(target);
   const desktop = view.layout.platform === "web" && !view.layout.compact;
   const tools = desktop && !touching && (hover || busy) && !anchor;
   const session = "alias" in target ? target : undefined;
-  const workspace = workspaceOf(target);
+  const workspace = "rename" in target ? target : undefined;
   const c = view.theme.colors;
-  useLayoutEffect(() => {
-    return () => {
-      version.current++;
-      armed.current = null;
-    };
-  }, [
-    target.ref.key,
-    target.path,
-    target.online,
-    session?.workspaceId,
-    session?.blockedReason,
-    workspace?.ref.key,
-    workspace?.count,
-    workspace?.worktree,
-  ]);
-
   function menu() {
     if (busy || anchor) return;
     if (!desktop || touching) return show("sheet");
@@ -195,20 +255,6 @@ export function ActionRow({
           },
         }
       : {};
-
-  async function archiveAgent(item: SessionTarget) {
-    const at = version.current;
-    if (item.blockedReason) throw new Error(item.blockedReason);
-    await archiveSession(getPaseoClient(item.ref.hostId), item, () => at === version.current);
-    lastArchiveAt = Date.now();
-    toast.show(
-      item.host +
-        " · 已归档「" +
-        shortName(item.name) +
-        "」。在原工作区的「命令中心 → 已归档」恢复",
-      { durationMs: 5200 },
-    );
-  }
 
   async function quick(item: SessionTarget, { nativeEvent }: GestureResponderEvent) {
     const pressed = armed.current;
@@ -271,35 +317,12 @@ export function ActionRow({
             target.ref.key,
             target.path,
             session?.workspaceId,
-            workspace?.ref.key,
             workspace?.worktree,
-            workspace?.path,
             workspace?.count,
           ])}
           view={view}
           target={target}
           anchor={anchor === "sheet" ? null : anchor}
-          archiveAgent={archiveAgent}
-          deleteAgent={async (item, remove) => {
-            const at = version.current;
-            if (item.blockedReason) throw new Error(item.blockedReason);
-            await deleteSession(
-              getPaseoClient(item.ref.hostId),
-              item,
-              () => version.current === at,
-              remove,
-            );
-            toast.show(item.host + " · 已删除会话「" + shortName(item.name) + "」");
-          }}
-          archiveGroup={async (group) => {
-            const at = version.current;
-            await archiveWorkspace(
-              getPaseoClient(group.ref.hostId),
-              group,
-              () => version.current === at,
-            );
-            toast.show(group.host + " · 工作区「" + shortName(group.name) + "」已移除并归档");
-          }}
           close={() => {
             show(null);
             setHover(false);
@@ -310,31 +333,27 @@ export function ActionRow({
   );
 }
 
-function Options({
+export function Options({
   view,
   target,
   anchor,
   close,
-  deleteAgent,
-  archiveAgent,
-  archiveGroup,
+  header = false,
 }: Props & {
   anchor: Anchor | null;
   close: () => void;
-  deleteAgent: (item: SessionTarget, remove: RemoveSession) => Promise<void>;
-  archiveAgent: (item: SessionTarget) => Promise<void>;
-  archiveGroup: (item: WorkspaceTarget) => Promise<void>;
+  header?: boolean;
 }) {
+  const { version, archiveAgent, toast } = useActions(target);
   const pins = useSettings(bookmarks);
   const remove = useRpc(removeSession);
   const session = "alias" in target ? target : undefined;
-  const group = workspaceOf(target);
+  const group = "rename" in target ? target : undefined;
   const { online, host } = target;
   const c = view.theme.colors;
   const sm = view.theme.fontSize?.sm ?? 12;
   const base = view.theme.fontSize?.base ?? 14;
-  const toast = useToast();
-  const [page, go] = useState<"actions" | "workspace" | "archive" | "delete" | "alias">("actions");
+  const [page, go] = useState<"actions" | "archive" | "delete" | "alias">("actions");
   const [name, input] = useState(session?.alias ?? "");
   const [editingAlias, focusAlias] = useState(false);
   const [expanded, expand] = useState(false);
@@ -390,7 +409,7 @@ function Options({
           row,
           {
             opacity: disabled || busy ? 0.45 : 1,
-            minHeight: anchor ? 34 : 46,
+            minHeight: wide ? 34 : 46,
             paddingHorizontal: 10,
             borderRadius: 7,
             backgroundColor: pressed || hovered || focused ? c.surface2 : "transparent",
@@ -446,69 +465,22 @@ function Options({
   }
   const confirm = page === "archive" ? group : undefined;
   const deleting = page === "delete" ? session : undefined;
-  const actions = page === "actions" || page === "workspace";
-  const workspaceMode = !!group && (!session || page === "workspace" || !!confirm);
-  const detail = workspaceMode && group ? group : target;
-  const conversation = workspaceMode ? undefined : session;
+  const actions = page === "actions";
+  const wide = !!anchor || (header && !view.layout.compact && view.layout.platform === "web");
   const full = !!confirm || !!deleting || expanded;
   const diff = group?.diff;
-  const title = detail.name;
+  const title = target.name;
   const summary = [
     host,
     !online && "离线",
-    conversation?.provider,
-    workspaceMode && group?.count ? group.count + " 个会话" : null,
+    session?.provider,
+    group?.count ? group.count + " 个会话" : null,
     group?.shared && "共享目录",
     group?.worktree && "Worktree",
     group?.branch,
   ]
     .filter(Boolean)
     .join(" · ");
-  function scopeButton(workspace: boolean) {
-    const selected = workspace === workspaceMode;
-    const label = workspace ? "工作区" : "会话";
-    return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={label + "操作"}
-        accessibilityState={{ selected, disabled: busy }}
-        disabled={busy}
-        testID={workspace ? "t3-menu-workspace" : "t3-menu-session"}
-        onPress={() => {
-          if (working.current) return;
-          go(workspace ? "workspace" : "actions");
-          expand(false);
-          fail("");
-        }}
-        style={({ pressed }) => [
-          row,
-          flex,
-          {
-            gap: 5,
-            justifyContent: "center",
-            minHeight: anchor ? 30 : 44,
-            borderRadius: 6,
-            backgroundColor: selected || pressed ? c.surface2 : "transparent",
-          },
-        ]}
-      >
-        <Icon
-          name={workspace ? "Layers" : "MessageSquare"}
-          size={14}
-          color={selected ? c.foreground : c.foregroundMuted}
-        />
-        <Text
-          style={{
-            fontSize: base,
-            color: selected ? c.foreground : c.foregroundMuted,
-            fontWeight: selected ? "600" : "400",
-          }}
-        >
-          {label}
-        </Text>
-      </Pressable>
-    );
-  }
   const divider = (
     <View
       style={{ height: 1, marginVertical: 4, marginHorizontal: 6, backgroundColor: c.border }}
@@ -524,7 +496,7 @@ function Options({
           disabled={!actions}
           testID="t3-menu-path"
           onPress={() => expand(!expanded)}
-          style={[row, { minHeight: anchor ? 36 : 44 }]}
+          style={[row, { minHeight: wide ? 36 : 44 }]}
         >
           <View style={[flex, { gap: 3 }]}>
             <View style={row}>
@@ -559,41 +531,22 @@ function Options({
         {full ? (
           <Text selectable style={{ color: c.foregroundMuted, fontSize: sm }}>
             {[
-              conversation && title !== conversation.originalTitle && conversation.originalTitle,
-              conversation?.lastActivity,
-              detail.path,
+              session && title !== session.originalTitle && session.originalTitle,
+              session?.lastActivity,
+              target.path,
             ]
               .filter(Boolean)
               .join("\n")}
           </Text>
         ) : null}
-        {online && conversation?.blockedReason && page !== "alias" ? (
-          <Text style={{ color: c.statusWarning, fontSize: sm }}>{conversation.blockedReason}</Text>
+        {online && session?.blockedReason && page !== "alias" ? (
+          <Text style={{ color: c.statusWarning, fontSize: sm }}>{session.blockedReason}</Text>
         ) : null}
       </View>
-      {actions && session && group ? (
-        <View
-          style={[
-            row,
-            {
-              gap: 2,
-              padding: 3,
-              marginHorizontal: 3,
-              marginBottom: 4,
-              borderRadius: 8,
-              backgroundColor: c.surface0,
-            },
-          ]}
-        >
-          {scopeButton(false)}
-          {scopeButton(true)}
-        </View>
-      ) : (
-        divider
-      )}
+      {divider}
       {actions ? (
         <>
-          {session && !workspaceMode ? (
+          {session ? (
             <>
               {pin(session)}
               {action("设置别名", "Pencil", () => go("alias"), !online)}
@@ -612,19 +565,8 @@ function Options({
               )}
             </>
           ) : null}
-          {workspaceMode && group ? (
+          {group ? (
             <>
-              {session
-                ? action(
-                    "打开工作区",
-                    "FolderOpen",
-                    () => {
-                      close();
-                      view.navigation.openWorkspace(group.ref);
-                    },
-                    !online,
-                  )
-                : null}
               {pin(group)}
               {action(
                 "重命名工作区",
@@ -645,7 +587,7 @@ function Options({
                 "Plus",
                 () => {
                   close();
-                  view.navigation.openProject(target.ref);
+                  target.create();
                 },
                 !online,
               )}
@@ -660,12 +602,23 @@ function Options({
       ) : deleting ? (
         <>
           <Text style={{ color: c.statusDanger, fontSize: base, padding: 10 }}>
-            将在所有设备上永久删除这条会话及其 Paseo 历史，无法恢复。保留工作区、文件和其他会话。
+            永久删除此会话及其 Paseo 历史，所有设备同步，无法恢复。保留工作区、文件和其他会话。
           </Text>
           {action(
             "确认永久删除",
             "Trash2",
-            () => void perform(() => deleteAgent(deleting, remove)),
+            () =>
+              void perform(async () => {
+                const at = version.current;
+                if (deleting.blockedReason) throw new Error(deleting.blockedReason);
+                await deleteSession(
+                  getPaseoClient(deleting.ref.hostId),
+                  deleting,
+                  () => version.current === at,
+                  remove,
+                );
+                toast.show(deleting.host + " · 已删除会话「" + shortName(deleting.name) + "」");
+              }),
             !online || !!deleting.blockedReason,
             true,
             "确认永久删除会话 · " + host + " · " + deleting.name,
@@ -703,7 +656,18 @@ function Options({
           {action(
             "确认移除",
             "Archive",
-            () => void perform(() => archiveGroup(confirm)),
+            () =>
+              void perform(async () => {
+                const at = version.current;
+                await archiveWorkspace(
+                  getPaseoClient(confirm.ref.hostId),
+                  confirm,
+                  () => version.current === at,
+                );
+                toast.show(
+                  confirm.host + " · 工作区「" + shortName(confirm.name) + "」已移除并归档",
+                );
+              }),
             !online,
             true,
             "确认移除工作区 · " + host + " · " + confirm.name,
@@ -747,9 +711,26 @@ function Options({
           {error}
         </Text>
       ) : null}
-      {!actions || !anchor ? action("取消", "X", dismiss) : null}
+      {!actions || !wide ? action("取消", "X", dismiss) : null}
     </>
   );
+  if (header)
+    return (
+      <View {...menuKeys} style={{ flexShrink: 1, minHeight: 0, width: wide ? 300 : "100%" }}>
+        <ScrollView
+          style={{ flexGrow: 0 }}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ padding: 8, gap: 2 }}
+        >
+          {content}
+          {actions && session && !session.child ? (
+            <Text style={{ color: c.foregroundMuted, fontSize: sm, padding: 10 }}>
+              页签「×」归档会话，可从「已归档」恢复。
+            </Text>
+          ) : null}
+        </ScrollView>
+      </View>
+    );
   return anchor ? (
     <DesktopMenu view={view} anchor={anchor} close={dismiss}>
       {content}
@@ -764,9 +745,7 @@ function Options({
             ? "删除会话"
             : page === "alias"
               ? "设置别名"
-              : session && group
-                ? "更多操作"
-                : labels[detail.ref.kind] + "操作"
+              : labels[target.ref.kind] + "操作"
       }
       onOpenChange={(open) => {
         if (!open) dismiss();

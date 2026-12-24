@@ -12,7 +12,7 @@ import {
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { groupFiles, reviewIndex, selectedEdit, type Turn } from "./history";
 import { Older, TurnBody, TurnList } from "./ReviewTurns";
-import { reviewTarget } from "./session";
+import { focusedAgent, reviewTarget } from "./session";
 import { DraftActions, Lines, Stats, row, flex, useSelection, type DraftTarget } from "./Changes";
 
 export function openReview(layout: PluginWorkspaceLayout, agentId: string, turnId?: string) {
@@ -37,12 +37,7 @@ function displayKey(host: string, workspace: string, tab: string) {
 }
 
 export function Review(props: PluginAgentPanelProps<{ turnId?: string }>) {
-  const focused = useWorkspaceLayout(props.workspaceId, (state) => {
-    const tab = state.tabs.find((t) => t.id === state.focusedTabId);
-    return tab?.panelId === "paseo/agent" && typeof tab.params.agentId === "string"
-      ? tab.params.agentId
-      : null;
-  });
+  const focused = useWorkspaceLayout(props.workspaceId, focusedAgent);
   const { agentId } = props.params;
   const [binding, setBinding] = useState(() =>
     reviewTarget(null, agentId, props.revision, focused),

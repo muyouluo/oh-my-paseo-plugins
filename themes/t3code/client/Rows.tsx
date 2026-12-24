@@ -3,17 +3,21 @@ import { hint } from "./web";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
-  useAgent,
   useProject,
   useWorkspace,
   type PluginSidebarViewProps,
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
 import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
-import { ActionRow, rowPress, type WorkspaceTarget } from "./Actions";
+import {
+  ActionRow,
+  rowPress,
+  useSessionInfo,
+  sessionTarget,
+  type WorkspaceTarget,
+} from "./Actions";
 import { ProjectMark } from "./ProjectMark";
-import { aliasKey } from "./navigation";
-import { activity, activityTime, archiveBlockedReason } from "./status";
+import { activity } from "./status";
 import { type HostEntry, type Entry, type Group, type ProjectEntry, type Session } from "./entries";
 
 type Sidebar = PluginSidebarViewProps;
@@ -308,7 +312,16 @@ function Project({
         <ActionRow
           view={view}
           suspendHover={editing}
-          target={{ ref, name: title, path: project.rootPath, host, online, pinned, editIcon }}
+          target={{
+            ref,
+            name: title,
+            path: project.rootPath,
+            host,
+            online,
+            pinned,
+            editIcon,
+            create: () => view.navigation.openProject(ref),
+          }}
         >
           {contents}
         </ActionRow>
@@ -354,84 +367,74 @@ function Conversation({
   workspace,
 }: ConversationProps & {
   item: Session;
-  workspace?: WorkspaceTarget & { title?: string | null };
+  workspace?: WorkspaceTarget & { title?: string | null; stats: boolean; unresolved: boolean };
 }) {
   const { ref, pending, online, host, pinned } = item;
-  const agent = useAgent(ref, (a) => ({
-    status: a.status,
-    workspaceId: a.workspaceId,
-    attentionReason: a.attentionReason,
-    requiresAttention: a.requiresAttention,
-    backgroundWork: a.backgroundWork,
-    lastActivityAt: a.lastActivityAt,
-    provider: a.provider,
-    title: a.title,
-    alias: typeof a.metadata[aliasKey] === "string" ? a.metadata[aliasKey].trim() : "",
-    cwd: a.cwd,
-    model: a.model,
-  }));
+  const agent = useSessionInfo(ref);
   const { colors: c, fontSize } = view.theme;
   const ink = sidebarColors(c);
   const task = item.workspace?.context !== undefined;
+  const merged = workspace && !task;
   const sizes = measure(view);
   const height = task ? sizes.task : sizes.height;
   const compact = touch(view);
-  if (!agent) return <View style={{ height }} />;
+  if (
+    !agent ||
+    (workspace &&
+      (workspace.ref.id !== agent.workspaceId || workspace.ref.hostId !== agent.ref.hostId))
+  )
+    return <View style={{ height }} />;
   const active =
     view.active.agent?.key === ref.key ||
-    (!view.active.agent &&
-      workspace?.count === 1 &&
-      view.active.workspace?.key === workspace.ref.key);
+    (!view.active.agent && merged && view.active.workspace?.key === workspace.ref.key);
   const state = pending ? "permission" : activity(agent, online);
-  const urgency = state === "permission" || item.workspace?.unresolved;
-  const title = agent.title || agent.model || agent.provider;
-  const name = agent.alias || (workspace?.count === 1 && workspace.title) || title;
+  const urgency = state === "permission" || workspace?.unresolved;
+  const session = sessionTarget(agent, host, online, pinned, !!urgency);
+  const { lastActivity, blockedReason } = session;
+  // The project tree compresses a workspace and its only conversation
+  // into a workspace row. A queue always presents individual conversations.
+  const name = (merged && workspace.title) || session.name;
   const context = task
     ? [host, item.workspace?.context, workspace?.name !== name && workspace?.name]
         .filter(Boolean)
         .join(" · ")
     : "";
-  const favorite = pinned || workspace?.pinned;
+  const favorite = merged ? workspace.pinned : pinned;
   const {
     label: status,
     color,
     icon,
-  } = badge(state, !task && !!item.workspace?.unresolved, item.retained, ink);
-  const lastActivity = activityTime(agent.lastActivityAt);
+  } = badge(state, !task && !!workspace?.unresolved, item.retained, ink);
   // Unread already has a leading dot and a stronger title.
   const trailing = online && state !== "unread" ? status : undefined;
-  const blockedReason = archiveBlockedReason(agent, online, !!urgency);
 
   return (
-    <ActionRow
-      view={view}
-      target={{
-        ref,
-        name,
-        originalTitle: title,
-        path: agent.cwd,
-        online,
-        host,
-        pinned,
-        alias: agent.alias,
-        workspace,
-        workspaceId: agent.workspaceId,
-        provider: agent.provider,
-        lastActivity,
-        blockedReason,
-      }}
-    >
+    <ActionRow view={view} target={merged ? { ...workspace, name } : session}>
       {(menu, hover) => (
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ selected: active }}
           aria-current={active ? "page" : undefined}
           ref={hint(
-            [name, agent.provider, context || host, status, lastActivity]
+            [
+              name,
+              merged ? "工作区" : "会话",
+              agent.provider,
+              context || host,
+              status,
+              lastActivity,
+            ]
               .filter(Boolean)
               .join(" · "),
           )}
-          accessibilityLabel={[name, status, favorite && "已置顶", agent.provider, context || host]
+          accessibilityLabel={[
+            name,
+            merged ? "工作区" : "会话",
+            status,
+            favorite && "已置顶",
+            agent.provider,
+            context || host,
+          ]
             .filter(Boolean)
             .join(" · ")}
           onLongPress={menu}
@@ -446,7 +449,7 @@ function Conversation({
               height,
               paddingLeft: workspace ? 0 : 17,
               // Keep titles stable when the archive shortcut appears.
-              paddingRight: !compact && !blockedReason ? 30 : 10,
+              paddingRight: !merged && !compact && !blockedReason ? 30 : 10,
               borderRadius: 8,
               backgroundColor: active ? ink.active : pressed || hover ? ink.hover : "transparent",
             },
@@ -476,6 +479,8 @@ function Conversation({
               <View style={{ width: 7, height: 7, backgroundColor: ink.unread, borderRadius: 4 }} />
             ) : favorite ? (
               <Icon name="Pin" size={13} color={c.accent} />
+            ) : merged ? (
+              <Icon name="Layers" size={14} color={c.foregroundMuted} />
             ) : showProvider ? (
               <ProviderIcon
                 provider={agent.provider}
@@ -502,9 +507,7 @@ function Conversation({
               </Text>
             ) : null}
           </View>
-          {workspace && item.workspace?.stats ? (
-            <GitStat view={view} diff={workspace.diff} />
-          ) : null}
+          {workspace?.stats ? <GitStat view={view} diff={workspace.diff} /> : null}
           {trailing ? (
             <Text numberOfLines={1} style={{ marginLeft: 8, fontSize: fontSize?.sm ?? 12, color }}>
               {trailing}
@@ -523,7 +526,7 @@ function Workspace({
   rename,
   onOpen,
   showProvider,
-  single,
+  single = item.single,
 }: Omit<Props, "item" | "multi"> & { item: Group; single?: Session }) {
   const { ref, host, pinned, online, unresolved, expanded, hasChildren, count, visibleCount } =
     item;
@@ -557,7 +560,7 @@ function Workspace({
         view={view}
         onOpen={onOpen}
         showProvider={showProvider}
-        workspace={{ ...target, title: workspace.title }}
+        workspace={{ ...target, title: workspace.title, stats: item.stats, unresolved }}
       />
     );
   const inWorkspace = view.active.workspace?.key === ref.key;

@@ -9,18 +9,13 @@ import {
   type TreeEntry,
   entryKey,
   projectRows,
+  workspaceRows,
   groupByHost,
   taskRows,
 } from "./entries";
 import { useListPosition } from "./useListPosition";
 import { WorkspaceScope } from "./scope";
-import {
-  directoryKey,
-  sharedDirectories,
-  displayTitle,
-  mergeSingle,
-  newestCreated,
-} from "./navigation";
+import { directoryKey, sharedDirectories, displayTitle, newestCreated } from "./navigation";
 import { preferences, bookmarks } from "./Preferences";
 import { Text, View } from "react-native";
 import {
@@ -171,16 +166,9 @@ export function Threads(view: PluginSidebarViewProps) {
   }
   const counts = [0, running.size, attention.size + pending.size];
   const allowed = filter === "全部" ? null : filter === "运行中" ? running : attention;
-  // A merged session competes with workspaces for its position. Keep its
-  // device bookmark separate from the workspace pin synced by the host.
+  // In the project tree a merged row represents the workspace, including
+  // its pin and sort order. Per-device conversation pins stay on sessions.
   const compact = flags?.compactRows ?? true;
-  const topRows = new Set(pinned);
-  if (compact && agentsPinned.size) {
-    for (const key of visible) {
-      const all = byWorkspace.get("all/" + key);
-      if (all?.length === 1 && agentsPinned.has(all[0].key)) topRows.add(key);
-    }
-  }
   let retainedCount = 0;
   const byProject = new Map<string, TreeEntry[]>();
   const dirty = new Set(groups.get("dirty")?.map((w) => w.key));
@@ -189,7 +177,7 @@ export function Threads(view: PluginSidebarViewProps) {
   for (const group of workspaceGroups) {
     if (!group.key.startsWith("project/")) continue;
     const list: TreeEntry[] = [];
-    for (const ref of [...group.items].sort(priority(topRows))) {
+    for (const ref of [...group.items].sort(priority(pinned))) {
       const agents = (byWorkspace.get("match/" + ref.key) ?? []).filter(
         (a) => !allowed || allowed.has(a.key) || (online(a.hostId) && kept.has(a.key)),
       );
@@ -216,27 +204,17 @@ export function Threads(view: PluginSidebarViewProps) {
         shared: isShared,
         stats: !!flags?.inlineStats && connected && dirty.has(ref.key),
       };
-      // Keep a separate row when an approval cannot be tied to this agent.
-      const single =
-        !(allowed && workspace.unresolved) && mergeSingle(compact, count, agents.length);
-      if (!single) list.push(workspace);
-      if (single || expanded)
-        for (const a of agents.sort(priority(agentsPinned)))
-          list.push({
-            kind: "agent",
-            ref: a,
-            online: connected,
-            host,
-            pinned: agentsPinned.has(a.key),
-            pending: hasRequest(ref.key, a.id),
-            retained:
-              allowed && !allowed.has(a.key)
-                ? filter === "运行中"
-                  ? "已结束"
-                  : "已读"
-                : undefined,
-            workspace: single || allowed ? workspace : undefined,
-          });
+      const sessions = agents.sort(priority(agentsPinned)).map((a) => ({
+        kind: "agent" as const,
+        ref: a,
+        online: connected,
+        host,
+        pinned: agentsPinned.has(a.key),
+        pending: hasRequest(ref.key, a.id),
+        retained:
+          allowed && !allowed.has(a.key) ? (filter === "运行中" ? "已结束" : "已读") : undefined,
+      }));
+      list.push(...workspaceRows(workspace, sessions, compact, !!allowed));
     }
     if (list.length) byProject.set(group.key.slice("project/".length), list);
   }
@@ -273,7 +251,9 @@ export function Threads(view: PluginSidebarViewProps) {
   const unassigned = byProject.get("") ?? [];
   const grouped = !hostId && machines.length > 1 && !allowed;
   const rows: Entry[] = allowed
-    ? [...taskRows(tree, filter === "待处理"), ...taskRows(unassigned, filter === "待处理")]
+    ? [...taskRows(tree, filter === "待处理"), ...taskRows(unassigned, filter === "待处理")].sort(
+        (a, b) => Number(b.pinned) - Number(a.pinned),
+      )
     : grouped
       ? groupByHost([...tree, ...unassigned], machines, closed, pendingByHost, !!query)
       : [...tree, ...unassigned];

@@ -35,6 +35,3 @@ export function newestCreated(
   const delta = (b.createdAt ?? "").localeCompare(a.createdAt ?? "");
   return delta || a.ref.key.localeCompare(b.ref.key);
 }
-export function mergeSingle(enabled: boolean, total: number, matched: number) {
-  return enabled && total === 1 && matched === 1;
-}

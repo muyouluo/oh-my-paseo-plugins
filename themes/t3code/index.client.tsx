@@ -12,6 +12,7 @@ import {
 import { useSyncExternalStore } from "react";
 import type { PluginClientContext, PluginChatFooterItemProps } from "@getpaseo/plugin/client";
 import palettes from "./client/palettes";
+import { useSessionHeader } from "./client/TabActions";
 import { Threads } from "./client/Threads";
 import { Review, ReviewLink, openReview } from "./client/Review";
 
@@ -41,6 +42,7 @@ export default function register(client: PluginClientContext) {
   }
   function Pill(props: PluginComposerPillItemProps) {
     const flags = useFeatures();
+    useSessionHeader(client, props, !!flags);
     return flags?.switcher &&
       (props.layout.compact || props.layout.platform !== "web" || flags.desktopPill) ? (
       <SwitchPill {...props} client={client} />

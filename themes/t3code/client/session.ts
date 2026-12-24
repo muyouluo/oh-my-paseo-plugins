@@ -1,3 +1,12 @@
+import type { PluginWorkspaceLayoutState } from "@getpaseo/plugin/client";
+
+export function focusedAgent(state: Pick<PluginWorkspaceLayoutState, "tabs" | "focusedTabId">) {
+  const tab = state.tabs.find((t) => t.id === state.focusedTabId);
+  return tab?.panelId === "paseo/agent" && typeof tab.params.agentId === "string"
+    ? tab.params.agentId
+    : null;
+}
+
 interface Target {
   requested: string;
   revision: number;
