@@ -1,10 +1,10 @@
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type Ref } from "react";
 import { Modal as NativeModal, View, useWindowDimensions } from "react-native";
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { menuKeys } from "./web";
 
-export type Anchor = { x: number; y: number; alignEnd?: boolean };
+export type Anchor = { x: number; y: number; alignEnd?: boolean; menuRef?: Ref<View> };
 const flex = { flex: 1, minWidth: 0 };
 // The sidebar view has no SDK popover anchor. React Native's transparent modal
 // supplies focus trapping, focus return and Escape without reaching into the DOM.
@@ -42,6 +42,7 @@ export function DesktopMenu({
           onResponderRelease={close}
         />
         <View
+          ref={anchor.menuRef}
           testID={anchor.alignEnd ? "t3-display-menu" : "t3-context-menu"}
           onLayout={(event) => measure(event.nativeEvent.layout.height)}
           style={{

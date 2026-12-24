@@ -48,10 +48,11 @@ export function Toolbar({
   const size = fontSize?.base ?? 14;
   const sm = fontSize?.sm ?? 12;
   const h = Math.max(touch ? 44 : 34, Math.ceil(size * 1.95));
+  const filtered = !!term.trim() || !!hostId;
   const host = hosts.find((h) => h.id === hostId);
   const [width, setWidth] = useState(300);
   const compactNumbers = width < size * 18;
-  const tabFont = Math.min(Math.max(12, size - 1), Math.max(12, Math.floor((width - 22) / 15)));
+  const tabFont = Math.min(Math.max(12, size - 1), Math.max(12, Math.floor((width - 14) / 14)));
   function openOptions() {
     if (touch) return showOptions({ x: 0, y: 0 });
     button.current?.measureInWindow((x, y, w, h) =>
@@ -125,6 +126,51 @@ export function Toolbar({
   };
   const choices = options ? (
     <>
+      <View
+        style={[
+          line,
+          {
+            marginHorizontal: 4,
+            marginVertical: 4,
+            paddingLeft: 10,
+            gap: 6,
+            borderWidth: 1,
+            borderRadius: 8,
+            borderColor: focused ? c.accent : ink.fieldBorder,
+            backgroundColor: ink.field,
+          },
+        ]}
+      >
+        <Icon name="ListFilter" size={15} color={c.foregroundMuted} />
+        <TextInput
+          accessibilityLabel="按关键词筛选当前列表"
+          placeholder="分支、模型、别名…"
+          placeholderTextColor={c.foregroundMuted}
+          value={term}
+          onChangeText={onSearch}
+          onFocus={() => focus(true)}
+          onBlur={() => focus(false)}
+          onSubmitEditing={() => showOptions(null)}
+          returnKeyType="done"
+          autoCorrect={false}
+          autoCapitalize="none"
+          style={[
+            flex,
+            fieldOutline,
+            { height: h, fontSize: size, padding: 0, color: c.foreground },
+          ]}
+        />
+        {term ? (
+          <Pressable
+            accessibilityLabel="完成筛选"
+            accessibilityRole="button"
+            onPress={() => showOptions(null)}
+            style={{ width: h, height: h, alignItems: "center", justifyContent: "center" }}
+          >
+            <Icon name="Check" size={16} color={ink.work} />
+          </Pressable>
+        ) : null}
+      </View>
       <View accessibilityRole="radiogroup" accessibilityLabel="项目排序">
         <Text style={heading}>项目排序 · 置顶优先</Text>
         {sortOptions.map((option) =>
@@ -172,162 +218,144 @@ export function Toolbar({
     </>
   ) : null;
   return (
-    <View
-      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
-      style={{ gap: 7, paddingTop: 3, paddingBottom: 4 }}
-    >
-      <View style={[line, { gap: 5 }]}>
+    <View style={{ gap: 3, paddingTop: 3, paddingBottom: 4 }}>
+      <View style={[line, { gap: 4 }]}>
         <View
-          style={[
-            flex,
-            line,
-            {
-              height: h,
-              paddingLeft: 10,
-              gap: 7,
-              backgroundColor: ink.field,
-              borderRadius: 10,
-              borderWidth: 1,
-              borderColor: focused ? c.accent : ink.fieldBorder,
-            },
-          ]}
+          accessibilityRole="tablist"
+          onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+          style={[line, flex, { backgroundColor: ink.field, borderRadius: 10, padding: 3, gap: 2 }]}
         >
-          <Icon name="Search" size={15} color={c.foregroundMuted} />
-          <TextInput
-            accessibilityLabel="搜索项目或会话"
-            placeholder="搜索项目或会话"
-            placeholderTextColor={c.foregroundMuted}
-            value={term}
-            onChangeText={onSearch}
-            onFocus={() => focus(true)}
-            onBlur={() => focus(false)}
-            autoCorrect={false}
-            autoCapitalize="none"
-            style={[flex, fieldOutline, { fontSize: size, padding: 0, color: c.foreground }]}
-          />
-          {term ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="清空搜索"
-              onPress={() => onSearch("")}
-              style={{ justifyContent: "center", alignItems: "center", height: h, width: h }}
-            >
-              <Icon name="X" size={15} color={c.foregroundMuted} />
-            </Pressable>
-          ) : null}
+          {filters.map((label, i) => {
+            const selected = filter === label;
+            const count = counts[i] ?? 0;
+            const refresh = selected && retainedCount > 0;
+            const description =
+              label +
+              (i ? " " + count : "") +
+              (refresh ? "，已处理 " + retainedCount + " 条，再次点击移出已处理项" : "");
+            const number = count > 99 ? "99+" : String(count);
+            return (
+              <Pressable
+                key={label}
+                accessibilityRole="tab"
+                aria-selected={selected}
+                accessibilityState={{ selected }}
+                accessibilityLabel={description}
+                ref={hint(description)}
+                testID={"t3-tab-" + i}
+                onPress={() => onFilter(label)}
+                style={({ pressed }) => [
+                  flex,
+                  line,
+                  {
+                    flexGrow: i ? 1 : compactNumbers ? 0.76 : 1,
+                    minHeight: touch ? 44 : Math.max(28, size * 1.75),
+                    borderRadius: 7,
+                    gap: compactNumbers ? 2 : 5,
+                    justifyContent: "center",
+                    backgroundColor: selected || pressed ? ink.selectedTab : "transparent",
+                    borderWidth: 1,
+                    borderColor: selected ? ink.outline : "transparent",
+                  },
+                ]}
+              >
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  style={{
+                    color: selected ? ink.text : ink.normal,
+                    fontSize: tabFont,
+                    fontWeight: selected ? "600" : "400",
+                    flexShrink: 1,
+                  }}
+                >
+                  {label}
+                </Text>
+                {i > 0 && (count > 0 || refresh) ? (
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      fontSize: Math.min(sm, tabFont),
+                      fontWeight: "600",
+                      fontVariant: ["tabular-nums"],
+                      color: !count ? c.foregroundMuted : i === 2 ? ink.approval : ink.work,
+                    }}
+                  >
+                    {number}
+                  </Text>
+                ) : null}
+                {refresh && width / 3 > tabFont * (3.3 + number.length * 0.7) + 30 ? (
+                  <Icon name="RefreshCw" size={12} color={ink.detail} />
+                ) : null}
+              </Pressable>
+            );
+          })}
         </View>
         <View ref={button}>
           <Pressable
-            ref={hint("筛选主机和排序")}
+            ref={hint("筛选与排序")}
             testID="t3-filters"
             accessibilityRole="button"
-            accessibilityLabel="筛选主机和排序"
+            accessibilityLabel="筛选与排序"
             aria-expanded={!!options}
             accessibilityState={{ expanded: !!options }}
             onPress={openOptions}
             style={({ pressed }) => [
               line,
               {
-                backgroundColor: pressed || host || options ? c.surface2 : "transparent",
+                backgroundColor: pressed || filtered || options ? c.surface2 : "transparent",
                 borderRadius: 9,
                 height: h,
-                width: touch ? 44 : 28,
+                width: touch ? 44 : 32,
                 justifyContent: "center",
               },
             ]}
           >
-            <Icon name="SlidersHorizontal" size={17} color={host ? c.accent : c.foregroundMuted} />
+            <Icon
+              name="SlidersHorizontal"
+              size={17}
+              color={filtered ? ink.work : c.foregroundMuted}
+            />
           </Pressable>
         </View>
       </View>
-      <View
-        accessibilityRole="tablist"
-        style={[line, { backgroundColor: ink.field, borderRadius: 10, padding: 3, gap: 2 }]}
-      >
-        {filters.map((label, i) => {
-          const selected = filter === label;
-          const count = counts[i] ?? 0;
-          const refresh = selected && retainedCount > 0;
-          const description =
-            label +
-            (i ? " " + count : "") +
-            (refresh ? "，已处理 " + retainedCount + " 条，再次点击移出已处理项" : "");
-          const number = count > 99 ? "99+" : String(count);
-          return (
+      {filtered ? (
+        <View style={[line, { gap: 4 }]}>
+          {host ? (
             <Pressable
-              key={label}
-              accessibilityRole="tab"
-              aria-selected={selected}
-              accessibilityState={{ selected }}
-              accessibilityLabel={description}
-              ref={hint(description)}
-              testID={"t3-tab-" + i}
-              onPress={() => onFilter(label)}
-              style={({ pressed }) => [
-                flex,
-                line,
-                {
-                  minHeight: touch ? 44 : Math.max(28, size * 1.75),
-                  borderRadius: 7,
-                  gap: compactNumbers ? 2 : 5,
-                  justifyContent: "center",
-                  backgroundColor: selected || pressed ? ink.selectedTab : "transparent",
-                  borderWidth: 1,
-                  borderColor: selected ? ink.outline : "transparent",
-                },
-              ]}
+              onPress={() => onHost(null)}
+              accessibilityRole="button"
+              accessibilityLabel="清除主机筛选"
+              style={[line, flex, { paddingHorizontal: 8, gap: 6, minHeight: touch ? 44 : 28 }]}
             >
-              <Text
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                style={{
-                  color: selected ? ink.text : ink.normal,
-                  fontSize: tabFont,
-                  fontWeight: selected ? "600" : "400",
-                  flexShrink: 1,
-                }}
-              >
-                {label}
+              <Icon name="Server" size={14} color={c.accent} />
+              <Text numberOfLines={1} style={[flex, { fontSize: sm, color: ink.work }]}>
+                {host.label}
               </Text>
-              {i > 0 && (count > 0 || refresh) ? (
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    fontSize: Math.min(sm, tabFont),
-                    fontWeight: "600",
-                    fontVariant: ["tabular-nums"],
-                    color: !count ? c.foregroundMuted : i === 2 ? ink.approval : ink.work,
-                  }}
-                >
-                  {number}
-                </Text>
-              ) : null}
-              {refresh && width / 3 > tabFont * (3.3 + number.length * 0.7) + 30 ? (
-                <Icon name="RefreshCw" size={12} color={ink.detail} />
-              ) : null}
+              <Icon name="X" size={15} color={c.foregroundMuted} />
             </Pressable>
-          );
-        })}
-      </View>
-      {host ? (
-        <Pressable
-          onPress={() => onHost(null)}
-          accessibilityRole="button"
-          accessibilityLabel="清除主机筛选"
-          style={[line, { paddingHorizontal: 8, gap: 7, minHeight: touch ? 44 : 25 }]}
-        >
-          <Icon name="Server" size={14} color={c.accent} />
-          <Text numberOfLines={1} style={[flex, { fontSize: sm, color: ink.work }]}>
-            {host.label}
-          </Text>
-          <Icon name="X" size={15} color={c.foregroundMuted} />
-        </Pressable>
+          ) : null}
+          {term.trim() ? (
+            <Pressable
+              onPress={() => onSearch("")}
+              accessibilityRole="button"
+              accessibilityLabel={"清除关键词筛选 · " + term}
+              style={[line, flex, { paddingHorizontal: 8, gap: 6, minHeight: touch ? 44 : 28 }]}
+            >
+              <Icon name="ListFilter" size={14} color={ink.work} />
+              <Text numberOfLines={1} style={[flex, { fontSize: sm, color: ink.work }]}>
+                {term}
+              </Text>
+              <Icon name="X" size={15} color={c.foregroundMuted} />
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
       {options ? (
         touch ? (
           <Modal
             open
-            title="侧栏显示"
+            title="筛选与排序"
             onOpenChange={(visible) => {
               if (!visible) showOptions(null);
             }}

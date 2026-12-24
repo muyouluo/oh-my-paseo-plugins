@@ -24,33 +24,33 @@ type KeyEvent = {
 
 // Only inspect controls inside the plugin's own open menu. Leave editing
 // shortcuts, Tab and Escape to the platform.
+export function navigateMenu(e: KeyEvent, container: unknown) {
+  if (Platform.OS !== "web") return;
+  if (e.target?.tagName === "INPUT" || e.target?.tagName === "TEXTAREA") return;
+  if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const root = container as KeyEvent["currentTarget"] | null;
+  const buttons = Array.from(
+    root?.querySelectorAll?.(
+      '[role="button"]:not([aria-disabled="true"]),[role="radio"]:not([aria-disabled="true"])',
+    ) ?? [],
+  );
+  if (!buttons.length) return;
+  const i = buttons.findIndex((button) => Object.is(button, e.target));
+  const n = buttons.length;
+  const next =
+    e.key === "Home"
+      ? 0
+      : e.key === "End"
+        ? n - 1
+        : e.key === "ArrowDown"
+          ? (i + 1) % n
+          : i <= 0
+            ? n - 1
+            : i - 1;
+  buttons[next].focus();
+}
+
 export const menuKeys =
-  Platform.OS === "web"
-    ? {
-        onKeyDown: (e: KeyEvent) => {
-          if (e.target?.tagName === "INPUT" || e.target?.tagName === "TEXTAREA") return;
-          if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) return;
-          const buttons = Array.from(
-            e.currentTarget?.querySelectorAll?.(
-              '[role="button"]:not([aria-disabled="true"]),[role="radio"]:not([aria-disabled="true"])',
-            ) ?? [],
-          );
-          if (!buttons.length) return;
-          const i = buttons.findIndex((button) => Object.is(button, e.target));
-          const n = buttons.length;
-          const next =
-            e.key === "Home"
-              ? 0
-              : e.key === "End"
-                ? n - 1
-                : e.key === "ArrowDown"
-                  ? (i + 1) % n
-                  : i <= 0
-                    ? n - 1
-                    : i - 1;
-          e.preventDefault();
-          e.stopPropagation();
-          buttons[next].focus();
-        },
-      }
-    : {};
+  Platform.OS === "web" ? { onKeyDown: (e: KeyEvent) => navigateMenu(e, e.currentTarget) } : {};

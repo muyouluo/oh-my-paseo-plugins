@@ -1,11 +1,10 @@
-import { fieldOutline, hint } from "./web";
+import { fieldOutline, hint, navigateMenu } from "./web";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { View, Pressable, Text } from "react-native";
+import { View, Pressable, Text, type GestureResponderEvent } from "react-native";
 import { DesktopMenu, type Anchor } from "./DesktopMenu";
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import {
   getPaseoClient,
-  useAgent,
   useSettings,
   type WorkspaceRef,
   type ProjectRef,
@@ -39,8 +38,8 @@ type SessionTarget = Common & {
   alias: string;
   originalTitle: string;
   workspaceId: string;
-  quickArchive: boolean;
-  blockedReason?: string;
+  provider: string;
+  blockedReason: string | undefined;
   workspace?: WorkspaceTarget;
 };
 type Target =
@@ -74,6 +73,22 @@ function userError(error: unknown) {
 // Prevent the second click of a double-click from archiving the next row
 // after the first row disappears. A request in flight is guarded separately.
 let lastArchiveAt = 0;
+let lastShortcut: { x: number; y: number; at: number } | undefined;
+
+// A row can slide under the stationary pointer before the second click.
+// Ignore repeats at that point only. Other rows and keyboard input still work.
+export function rowPress(open: () => void) {
+  return ({ nativeEvent }: GestureResponderEvent) => {
+    if (
+      lastShortcut &&
+      Date.now() - lastShortcut.at < 450 &&
+      Math.abs(nativeEvent.pageX - lastShortcut.x) < 6 &&
+      Math.abs(nativeEvent.pageY - lastShortcut.y) < 6
+    )
+      return;
+    open();
+  };
+}
 
 export function ActionRow({
   view,
@@ -81,18 +96,16 @@ export function ActionRow({
   children,
 }: Props & { children: (onLongPress: (() => void) | undefined, hover: boolean) => ReactNode }) {
   const [hover, setHover] = useState(false);
-  const [focused, setFocused] = useState(false);
   const [anchor, show] = useState<Anchor | "sheet" | null>(null);
   const [touching, touch] = useState(false);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
   const container = useRef<View>(null);
+  const menuRef = useRef<View>(null);
   const version = useRef(0);
   const armed = useRef<number | null>(null);
-  const pointerDown = useRef(false);
-  const refocusing = useRef<boolean | null>(null);
   const desktop = view.layout.platform === "web" && !view.layout.compact;
-  const tools = !desktop || hover || focused || busy || !!anchor;
+  const tools = desktop && !touching && (hover || busy) && !anchor;
   const session = "alias" in target ? target : undefined;
   const workspace = workspaceOf(target);
   const c = view.theme.colors;
@@ -106,7 +119,7 @@ export function ActionRow({
     target.path,
     target.online,
     session?.workspaceId,
-    session?.quickArchive,
+    session?.blockedReason,
     workspace?.ref.key,
     workspace?.count,
     workspace?.worktree,
@@ -118,8 +131,7 @@ export function ActionRow({
     const at = version.current;
     container.current?.measureInWindow((x, y, width) => {
       if (version.current === at) {
-        refocusing.current = focused;
-        show({ x: x + width - 52, y });
+        show({ x: x + width - 28, y, menuRef });
       }
     });
   }
@@ -128,10 +140,9 @@ export function ActionRow({
     event.stopPropagation();
     if (busy || anchor) return;
     // A secondary click should open the menu at the pointer. Key events
-    // (including Shift+F10) use the row's trailing controls as their anchor.
+    // (including Shift+F10) use the trailing edge of the row.
     if (desktop && !touching && event.clientX && event.clientY) {
-      refocusing.current = focused;
-      show({ x: event.clientX, y: event.clientY });
+      show({ x: event.clientX, y: event.clientY, menuRef });
     } else menu();
   }
   const events =
@@ -140,7 +151,10 @@ export function ActionRow({
           onContextMenu: context,
           // Wide touch screens share the desktop layout. Enable long press
           // for the finger gesture only. Holding the mouse still opens a row.
-          onTouchStartCapture: () => touch(true),
+          onTouchStartCapture: () => {
+            setHover(false);
+            touch(true);
+          },
           onTouchCancelCapture: () => touch(false),
           // A touch browser may synthesize a click at the release point,
           // now over the sheet. Consume just the gesture that opened it.
@@ -149,32 +163,22 @@ export function ActionRow({
             touch(false);
           },
           onKeyDownCapture: (event: CommandEvent & { key: string; shiftKey: boolean }) => {
-            setFocused(true);
+            // The modal takes focus asynchronously. A fast End or arrow
+            // key can still land on the trigger and scroll the list behind it.
+            if (anchor && anchor !== "sheet") navigateMenu(event, menuRef.current);
             if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
               context(event);
           },
-          // Mouse focus stays on the selected button after the pointer leaves.
-          // Keep its controls visible only for keyboard traversal.
-          onPointerDown: () => {
-            pointerDown.current = true;
-            setFocused(false);
-          },
-          onPointerUp: () => {
-            pointerDown.current = false;
+          // Closing a sheet can restore both focus and pointer-enter events
+          // on different rows. Only a real mouse move reveals a shortcut.
+          onPointerMove: (e: { nativeEvent: { pointerType?: string } }) => {
+            if (!hover && e.nativeEvent.pointerType === "mouse") setHover(true);
           },
           onPointerCancel: () => {
-            pointerDown.current = false;
+            setHover(false);
             armed.current = null;
           },
-          onFocus: () => {
-            setFocused(refocusing.current ?? !pointerDown.current);
-            refocusing.current = null;
-          },
-          onBlur: () => setFocused(false),
-          onPointerEnter: (e: { nativeEvent: { pointerType?: string } }) =>
-            setHover(e.nativeEvent.pointerType !== "touch"),
           onPointerLeave: () => {
-            pointerDown.current = false;
             setHover(false);
             armed.current = null;
           },
@@ -183,7 +187,7 @@ export function ActionRow({
 
   async function archiveAgent(item: SessionTarget) {
     const at = version.current;
-    if (!item.online || !item.quickArchive) throw new Error("请先确认会话已读、空闲且在线");
+    if (item.blockedReason) throw new Error(item.blockedReason);
     await archiveSession(getPaseoClient(item.ref.hostId), item, () => at === version.current);
     lastArchiveAt = Date.now();
     toast.show(
@@ -195,10 +199,13 @@ export function ActionRow({
     );
   }
 
-  async function quick(item: SessionTarget) {
+  async function quick(item: SessionTarget, { nativeEvent }: GestureResponderEvent) {
     const pressed = armed.current;
     armed.current = null;
     if (busy || !tools || pressed !== version.current || Date.now() - lastArchiveAt < 450) return;
+    if (nativeEvent.pageX && nativeEvent.pageY) {
+      lastShortcut = { x: nativeEvent.pageX, y: nativeEvent.pageY, at: Date.now() };
+    }
     setBusy(true);
     try {
       await archiveAgent(item);
@@ -209,36 +216,23 @@ export function ActionRow({
     }
   }
 
-  const size = desktop ? 28 : 44;
-  function control(archive: boolean, item?: SessionTarget) {
-    const disabled = busy || (archive && (!item?.online || !item.quickArchive));
-    const label = archive
-      ? "归档会话 · " + target.name + " · " + target.host
-      : target.name + " 的操作 · " + target.host;
-    // Desktop keeps the primary action on the outer edge. Touch layouts
-    // always show the menu there, even next to a project creation button.
-    const right = desktop && !archive ? size : 0;
+  function quickArchive(item: SessionTarget) {
+    const label = "归档会话 · " + item.name + " · " + item.host;
     return (
-      <View
-        pointerEvents={tools ? "auto" : "none"}
-        style={{ position: "absolute", right, width: size, height: size, opacity: tools ? 1 : 0 }}
-      >
+      <View style={{ position: "absolute", right: 0, width: 28, height: 28 }}>
         <Pressable
-          ref={hint(
-            archive && disabled ? label + "，" + (item?.blockedReason ?? "正在归档") : label,
-          )}
-          testID={archive ? "t3-archive-agent" : "t3-more-" + target.ref.kind}
+          ref={hint(label)}
+          testID="t3-archive-agent"
           accessibilityRole="button"
           accessibilityLabel={label}
-          accessibilityState={{ disabled }}
-          disabled={disabled}
+          accessibilityState={{ disabled: busy }}
+          disabled={busy}
           onPressIn={() => {
-            if (archive && tools) armed.current = version.current;
+            if (tools) armed.current = version.current;
           }}
           onPress={(event) => {
             event.stopPropagation();
-            if (item) void quick(item);
-            else menu();
+            void quick(item, event);
           }}
           style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => ({
             flex: 1,
@@ -246,14 +240,9 @@ export function ActionRow({
             justifyContent: "center",
             borderRadius: 7,
             backgroundColor: pressed || hovered ? c.surface2 : "transparent",
-            opacity: disabled && !busy ? 0.35 : 1,
           })}
         >
-          <Icon
-            name={archive ? (busy ? "Loader" : "Archive") : "Ellipsis"}
-            color={c.foregroundMuted}
-            size={desktop ? 15 : 17}
-          />
+          <Icon name={busy ? "Loader" : "Archive"} color={c.foregroundMuted} size={15} />
         </Pressable>
       </View>
     );
@@ -262,9 +251,8 @@ export function ActionRow({
   return (
     <>
       <View ref={container} {...events} style={[row, { gap: 0 }]}>
-        {children(!desktop || touching ? menu : undefined, desktop && tools)}
-        {control(false)}
-        {desktop && session ? control(true, session) : null}
+        {children(!desktop || touching ? menu : undefined, tools)}
+        {tools && session && !session.blockedReason ? quickArchive(session) : null}
       </View>
       {anchor ? (
         <Options
@@ -289,42 +277,6 @@ export function ActionRow({
         />
       ) : null}
     </>
-  );
-}
-
-function SessionInfo({ view, item }: { view: PluginSidebarViewProps; item: SessionTarget }) {
-  const agent = useAgent(item.ref, (a) => ({
-    provider: a.provider,
-    status: a.status,
-    pending: a.attentionReason === "permission",
-    unread: a.requiresAttention,
-    waiting: a.backgroundWork.count > 0,
-  }));
-  if (!agent) return null;
-  const c = view.theme.colors;
-  const blocked =
-    !item.online || item.quickArchive
-      ? null
-      : agent.pending
-        ? "请先处理审批请求"
-        : agent.status === "running" || agent.status === "initializing"
-          ? "运行结束后可归档"
-          : agent.waiting
-            ? "后台任务结束后可归档"
-            : agent.unread
-              ? "请先查看未读消息或错误"
-              : agent.status !== "idle" && agent.status !== "closed"
-                ? "会话空闲后可归档"
-                : "请先处理工作区的输入请求";
-  return (
-    <Text>
-      {" · " + agent.provider}
-      {blocked ? (
-        <Text style={{ fontSize: view.theme.fontSize?.sm ?? 12, color: c.statusWarning }}>
-          {" · " + blocked}
-        </Text>
-      ) : null}
-    </Text>
   );
 }
 
@@ -497,12 +449,15 @@ function Options({
           <Text style={{ color: c.foregroundMuted, fontSize: sm }}>{session.originalTitle}</Text>
         ) : null}
         <Text
-          numberOfLines={full || (session && !session.quickArchive) ? undefined : 1}
+          numberOfLines={full || session?.blockedReason ? undefined : 1}
           style={{ color: c.foregroundMuted, fontSize: sm }}
         >
           {host}
           {online ? "" : " · 离线"}
-          {session && !confirm ? <SessionInfo view={view} item={session} /> : null}
+          {session && !confirm ? " · " + session.provider : null}
+          {online && !confirm && session?.blockedReason ? (
+            <Text style={{ color: c.statusWarning }}>{" · " + session.blockedReason}</Text>
+          ) : null}
           {group?.shared ? " · 共享目录" : null}
           {group?.worktree ? " · Worktree" : null}
           {group?.branch ? " · " + group.branch : null}
@@ -548,7 +503,7 @@ function Options({
                 "归档会话",
                 "Archive",
                 () => void perform(() => archiveAgent(session)),
-                !online || !session.quickArchive,
+                !online || !!session.blockedReason,
               )}
               {group ? divider : null}
               {group && group.name !== title ? (

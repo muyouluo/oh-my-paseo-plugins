@@ -10,10 +10,10 @@ import {
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
 import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
-import { ActionRow, type WorkspaceTarget } from "./Actions";
+import { ActionRow, rowPress, type WorkspaceTarget } from "./Actions";
 import { ProjectMark } from "./ProjectMark";
 import { aliasKey } from "./navigation";
-import { activity, timestamp } from "./status";
+import { activity, archiveBlockedReason, timestamp } from "./status";
 import type { Entry, Group, ProjectEntry, Session } from "./entries";
 
 type Sidebar = PluginSidebarViewProps;
@@ -58,7 +58,7 @@ function touch(view: Sidebar) {
 }
 
 // FlatList relies on these exact dimensions for scroll restoration. All rows
-// share one leading axis and the trailing action slots drawn by ActionRow.
+// share a leading axis and a right edge for timestamps and counts.
 export function measure(view: Sidebar) {
   const height = Math.max(
     touch(view) ? 46 : 34,
@@ -137,9 +137,9 @@ function Project({
           accessibilityLabel={[title, group ? null : origin, !online && "离线"]
             .filter(Boolean)
             .join(" · ")}
-          onPress={() => fold(item.foldKey)}
+          onPress={rowPress(() => fold(item.foldKey))}
           onLongPress={menu}
-          style={[line, flex, { height, paddingRight: group ? 8 : compact ? 0 : 28 }]}
+          style={[line, flex, { height, paddingRight: group || compact ? 10 : 28 }]}
         >
           {source ? (
             <View style={[center, { width: compact ? 44 : 34 }]}>
@@ -182,21 +182,20 @@ function Project({
             </Text>
           ) : null}
         </Pressable>
-        {!group ? (
+        {!group && hover && online ? (
           <Pressable
             ref={hint("在 " + title + " · " + origin + " 新建工作区")}
             testID="t3-new-workspace"
             accessibilityRole="button"
             accessibilityLabel={"在 " + title + " · " + origin + " 新建工作区"}
-            disabled={!online}
-            onPress={() => view.navigation.openProject(ref)}
+            onPress={rowPress(() => view.navigation.openProject(ref))}
             style={({ pressed }) => [
               center,
               {
-                width: compact ? 44 : 28,
-                marginRight: compact ? 44 : 0,
+                position: "absolute",
+                right: 0,
+                width: 28,
                 height,
-                opacity: online ? 1 : 0.35,
                 backgroundColor: pressed ? c.surface2 : "transparent",
                 borderRadius: 8,
               },
@@ -300,19 +299,7 @@ function Conversation({
   // Unread already has a leading dot and a stronger title. Keep the
   // timestamp so the latest activity remains visible in the queue.
   const trailing = online && state !== "unread" ? status : undefined;
-  const blockedReason = !online
-    ? "请先连接主机"
-    : urgency
-      ? "请先处理会话中的输入或审批请求"
-      : state === "running"
-        ? "运行结束后可归档"
-        : agent.requiresAttention
-          ? "请先查看会话中的新消息或错误"
-          : agent.backgroundWork.count
-            ? "请先等待后台任务结束"
-            : agent.status !== "idle" && agent.status !== "closed"
-              ? "会话空闲后可归档"
-              : undefined;
+  const blockedReason = archiveBlockedReason(agent, online, !!urgency);
 
   return (
     <ActionRow
@@ -328,7 +315,7 @@ function Conversation({
         alias: agent.alias,
         workspace,
         workspaceId: agent.workspaceId,
-        quickArchive: !blockedReason,
+        provider: agent.provider,
         blockedReason,
       }}
     >
@@ -342,17 +329,16 @@ function Conversation({
             .filter(Boolean)
             .join(" · ")}
           onLongPress={menu}
-          onPress={() => {
+          onPress={rowPress(() => {
             onOpen(ref.key);
             view.navigation.openAgent(ref);
-          }}
+          })}
           style={({ pressed }) => [
             line,
             flex,
             {
               height,
               paddingLeft: workspace ? 0 : 17,
-              paddingRight: compact ? 44 : 0,
               borderRadius: 8,
               backgroundColor: active ? ink.active : pressed || hover ? ink.hover : "transparent",
             },
@@ -404,10 +390,11 @@ function Conversation({
           <View
             pointerEvents="none"
             style={{
-              width: 56,
+              minWidth: 34,
               alignItems: "flex-end",
-              paddingRight: compact ? 2 : 6,
-              opacity: hover ? 0 : 1,
+              paddingLeft: 8,
+              paddingRight: 10,
+              opacity: hover && !blockedReason ? 0 : 1,
             }}
           >
             <Text
@@ -525,8 +512,8 @@ function Workspace({
               .filter(Boolean)
               .join(" · ")}
             onLongPress={menu}
-            onPress={() => view.navigation.openWorkspace(ref)}
-            style={[line, flex, { height, gap: 4, paddingRight: compact ? 44 : 0 }]}
+            onPress={rowPress(() => view.navigation.openWorkspace(ref))}
+            style={[line, flex, { height, gap: 4, paddingRight: 10 }]}
           >
             {pinned ? <Icon name="Pin" color={c.accent} size={12} /> : null}
             <Text
@@ -551,16 +538,19 @@ function Workspace({
               </Text>
             ) : null}
             {item.stats ? <GitStat view={view} diff={workspace.diffStat} /> : null}
-            <View style={[center, { width: compact ? 44 : 28, marginLeft: compact ? 0 : 28 }]}>
-              {visibleCount ? (
-                <Text
-                  numberOfLines={1}
-                  style={{ ...numbers, fontSize: fontSize?.sm ?? 12, color: ink.detail }}
-                >
-                  {visibleCount > 99 ? "99+" : visibleCount}
-                </Text>
-              ) : null}
-            </View>
+            {visibleCount ? (
+              <Text
+                numberOfLines={1}
+                style={{
+                  ...numbers,
+                  marginLeft: 4,
+                  fontSize: fontSize?.sm ?? 12,
+                  color: ink.detail,
+                }}
+              >
+                {visibleCount > 99 ? "99+" : visibleCount}
+              </Text>
+            ) : null}
           </Pressable>
         </View>
       )}

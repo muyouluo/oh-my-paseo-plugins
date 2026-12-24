@@ -17,7 +17,12 @@ import { namedRequest, titleKey } from "./themes/t3code/shared/naming.ts";
 import fs from "node:fs";
 import assert from "node:assert/strict";
 import { reviewTarget, appendQuote, undoQuote } from "./themes/t3code/client/session.ts";
-import { activity, needsAttention, workspaceApproval } from "./themes/t3code/client/status.ts";
+import {
+  activity,
+  archiveBlockedReason,
+  needsAttention,
+  workspaceApproval,
+} from "./themes/t3code/client/status.ts";
 import { citation, partner, projectHistory } from "./themes/t3code/client/history.ts";
 
 const read = (path) => JSON.parse(fs.readFileSync(new URL(path, import.meta.url), "utf8"));
@@ -302,6 +307,21 @@ function verifySession() {
 verifySession();
 function verifyActivity() {
   const read = { status: "error", requiresAttention: false, backgroundWork: { count: 0 } };
+  const idle = { ...read, status: "idle" };
+  assert.equal(archiveBlockedReason(idle, true, false), undefined);
+  assert.equal(archiveBlockedReason({ ...idle, status: "closed" }, true, false), undefined);
+  assert.ok(archiveBlockedReason(idle, false, false));
+  assert.ok(archiveBlockedReason(idle, true, true));
+  for (const patch of [
+    { status: "running" },
+    { status: "initializing" },
+    { status: "error" },
+    { requiresAttention: true },
+    { attentionReason: "permission" },
+    { backgroundWork: { count: 1 } },
+  ]) {
+    assert.ok(archiveBlockedReason({ ...idle, ...patch }, true, false));
+  }
   assert.equal(activity(read, true), "done");
   assert.equal(needsAttention(activity(read, true)), false);
   assert.equal(
