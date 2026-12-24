@@ -79,6 +79,7 @@ export function ProjectMark({
   const fallback = useMemo(() => suggestedSymbol(label, iconRevision), [label, iconRevision]);
   const symbol = initial?.symbol ?? fallback;
   const touch = view.layout.compact || view.layout.platform !== "web";
+  const iconSize = touch ? 18 : 16;
   function close() {
     setEditing(false);
   }
@@ -112,10 +113,10 @@ export function ProjectMark({
                 initial?.tint ?? "original",
                 darkSurface(view.theme.colors.surface0),
               )}
-              size={touch ? 22 : 20}
+              size={iconSize}
             />
           ) : (
-            <ProjectIcon project={project} displayName={label} size={touch ? 22 : 20} />
+            <ProjectIcon project={project} displayName={label} size={iconSize} />
           )}
         </Pressable>
       )}
