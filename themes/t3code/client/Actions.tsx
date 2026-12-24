@@ -39,6 +39,7 @@ type SessionTarget = Common & {
   originalTitle: string;
   workspaceId: string;
   provider: string;
+  lastActivity?: string;
   blockedReason: string | undefined;
   workspace?: WorkspaceTarget;
 };
@@ -93,9 +94,17 @@ export function rowPress(open: () => void) {
 export function ActionRow({
   view,
   target,
+  suspendHover = false,
   children,
-}: Props & { children: (onLongPress: (() => void) | undefined, hover: boolean) => ReactNode }) {
+}: Props & {
+  suspendHover?: boolean;
+  children: (onLongPress: (() => void) | undefined, hover: boolean) => ReactNode;
+}) {
   const [hover, setHover] = useState(false);
+  // A modal can consume the pointer-leave event for its opening row.
+  useLayoutEffect(() => {
+    if (suspendHover) setHover(false);
+  }, [suspendHover]);
   const [anchor, show] = useState<Anchor | "sheet" | null>(null);
   const [touching, touch] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -172,7 +181,7 @@ export function ActionRow({
           // Closing a sheet can restore both focus and pointer-enter events
           // on different rows. Only a real mouse move reveals a shortcut.
           onPointerMove: (e: { nativeEvent: { pointerType?: string } }) => {
-            if (!hover && e.nativeEvent.pointerType === "mouse") setHover(true);
+            if (!hover && !suspendHover && e.nativeEvent.pointerType === "mouse") setHover(true);
           },
           onPointerCancel: () => {
             setHover(false);
@@ -449,7 +458,7 @@ function Options({
           <Text style={{ color: c.foregroundMuted, fontSize: sm }}>{session.originalTitle}</Text>
         ) : null}
         <Text
-          numberOfLines={full || session?.blockedReason ? undefined : 1}
+          numberOfLines={full || session?.blockedReason ? undefined : session ? 2 : 1}
           style={{ color: c.foregroundMuted, fontSize: sm }}
         >
           {host}
@@ -458,6 +467,9 @@ function Options({
           {online && !confirm && session?.blockedReason ? (
             <Text style={{ color: c.statusWarning }}>{" · " + session.blockedReason}</Text>
           ) : null}
+          {session?.lastActivity && !confirm
+            ? (anchor ? " · " : "\n") + session.lastActivity
+            : null}
           {group?.shared ? " · 共享目录" : null}
           {group?.worktree ? " · Worktree" : null}
           {group?.branch ? " · " + group.branch : null}

@@ -35,7 +35,10 @@ const marks = defineSettings({
   id: "project-icons",
   scope: "device",
   version: 1,
-  schema: z.object({ icons: z.record(z.string(), custom).default({}) }),
+  schema: z.object({
+    icons: z.record(z.string(), custom).default({}),
+    defaults: z.array(z.string()).default([]),
+  }),
 });
 type Mark = z.infer<typeof custom>;
 type Props = {
@@ -43,6 +46,7 @@ type Props = {
   project: ProjectRef;
   label: string;
   iconKey: string;
+  legacyIconKey?: string;
   source: boolean;
   editing: boolean;
   setEditing: (value: boolean) => void;
@@ -215,10 +219,25 @@ function SymbolPicker({
 
 // A merged header and its source menus share a presentation key. The actual
 // project ref is only used to draw Paseo's own icon when no override is set.
-export function ProjectMark({ view, project, label, iconKey, editing, setEditing, source }: Props) {
+export function ProjectMark({
+  view,
+  project,
+  label,
+  iconKey,
+  legacyIconKey,
+  editing,
+  setEditing,
+  source,
+}: Props) {
   const state = useSettings(marks);
   const toast = useToast();
-  const initial = state.status === "ready" ? state.values.icons[iconKey] : undefined;
+  // Pre-split icons were keyed only by title. Keep their appearance on
+  // upgrade, but save and reset each host's icon independently.
+  const saved = state.status === "ready" ? state.values : undefined;
+  const inherited = legacyIconKey && saved?.icons[legacyIconKey];
+  const initial =
+    saved?.icons[iconKey] ??
+    (inherited && !saved?.defaults.includes(iconKey) ? inherited : undefined);
   const touch = view.layout.compact || view.layout.platform !== "web";
   function close() {
     setEditing(false);
@@ -228,7 +247,9 @@ export function ProjectMark({ view, project, label, iconKey, editing, setEditing
     const icons = { ...state.values.icons };
     if (mark) icons[iconKey] = mark;
     else delete icons[iconKey];
-    if (await state.save({ icons }, state.revision)) close();
+    const defaults = state.values.defaults.filter((key) => key !== iconKey);
+    if (!mark && inherited) defaults.push(iconKey);
+    if (await state.save({ icons, defaults }, state.revision)) close();
     else {
       toast.error("图标未保存，请重试");
       void state.reload();

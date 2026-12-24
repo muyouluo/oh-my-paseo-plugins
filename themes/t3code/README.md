@@ -4,14 +4,14 @@
 
 | 深色 | 浅色 |
 | --- | --- |
-| ![深色下的同名项目分组和对话内审阅](dark.png) | ![浅色下的同名项目分组和对话内审阅](light.png) |
+| ![深色下的跨主机项目列表和对话内审阅](dark.png) | ![浅色下的跨主机项目列表和对话内审阅](light.png) |
 
 <details>
 <summary>查看新版侧栏与项目图标</summary>
 
 | 上一版 · 双主机 | 新版 · 双主机，鼠标移至会话 |
 | --- | --- |
-| <img src="sidebar-before.png" width="300" alt="上一版常驻搜索框和主机新建按钮"> | <img src="sidebar-desktop.png" width="300" alt="新版侧栏只保留一行筛选，鼠标移至可归档会话时，时间换成归档图标"> |
+| <img src="sidebar-before.png" width="300" alt="上一版跨主机合并项目，单列来源和会话时间"> | <img src="sidebar-desktop.png" width="300" alt="新版按主机分开显示同名项目，仅标注其他主机，展开箭头紧随名称"> |
 
 <img src="icons.png" width="450" alt="项目图标选择器，提供十个符号和五种颜色">
 
@@ -39,7 +39,8 @@ paseo plugin add github:muyouluo/oh-my-paseo-plugins:themes/t3code
 - 「全部」「运行中」「待处理」始终可见。数字跟随关键词和主机范围更新。已读或刚结束的会话会暂留原位，方便接着处理下一条。再次点击当前筛选可移出已处理项，切换筛选也会刷新。返回原列表时恢复滚动位置。
 - 点 Paseo 的放大镜打开命令中心，快速查找并跳转。要缩小当前列表的范围，点「待处理」右侧的「筛选与排序」，可按主机或关键词筛选。点已生效的条件即可清除它。
 - 在「筛选与排序」中也可以更改项目顺序。默认置顶在前，其余项目按最新工作区的创建时间排列，也可按项目名称排序。工作区和会话各自在所属分组内置顶优先、按创建时间从新到旧排列。收到消息或打开会话不会改变顺序。
-- 同名项目默认共用一个标题。标题下按主机区分来源，同一主机上重名时补充目录信息。置顶其中一个来源，会让这个项目和该来源分别排在各自分组前面。点标题可折叠。合并只改变显示方式，目录、会话和操作范围仍然独立。离线主机可查看缓存，写入操作暂停。
+- 不同主机的同名项目分开显示，分别置顶、折叠和更换图标。项目名旁只标注其他主机。当前主机跟随打开的会话或工作区。尚未选中会话或工作区时，多主机列表会标明每个项目的主机。筛选到单台主机后，列表不再重复标注。离线状态会保留。
+- 项目和工作区的展开箭头都跟在名称后面。点项目名称也可折叠。会话行显示状态，最近活动时间可在桌面悬停提示或右键菜单中查看，触屏长按会话即可查看。
 - 点项目图标可以换符号和颜色，或恢复 Paseo 默认图标。图标颜色随主题切换。工作区用折叠箭头或图层标识。会话优先显示状态和置顶标记，可在设置中开启服务商图标。
 
 ### 打开、整理和归档
@@ -48,14 +49,14 @@ paseo plugin add github:muyouluo/oh-my-paseo-plugins:themes/t3code
 | --- | --- |
 | 打开会话 | 点击标题。单会话工作区合成一行，按会话别名、手动填写的工作区名、会话标题依次取名。多会话工作区点箭头折叠，点名称打开。 |
 | 查看更多操作 | 桌面右键或聚焦后按 Shift + F10，触屏长按。单会话行的菜单同时列出会话和工作区操作。 |
-| 新建工作区 | 鼠标移到项目行，点右侧出现的「＋」，也可从菜单选择「新建工作区」。合并项目时请在目标主机行操作。 |
+| 新建工作区 | 鼠标移到项目行，点右侧出现的「＋」，也可从菜单选择「新建工作区」。同一主机下有多个同名目录时，请在目标目录行操作。 |
 | 归档一条会话 | 悬停点归档图标，或在菜单选择「归档会话」。适用于在线、已读且空闲的会话，执行前再核对状态、队列和后台任务。恢复时先进入原工作区，在「命令中心 → 已归档」中找到会话，点击「取消归档」。 |
 | 置顶与改名 | 项目和会话置顶保存在本设备，工作区置顶同步到主机。会话别名只在 T3 Code 内显示，留空恢复原名。工作区名称可在创建时填写，也可以稍后修改。 |
 | 查看项目目录 | 工作区菜单显示路径、分支和 Git 改动。共享目录中的文件修改彼此可见，需要隔离时可新建独立 Worktree。开启侧栏 Git 统计后，同一目录只显示一次。 |
 
 **归档工作区会影响其中的全部会话**，确认时会注明当前筛选下未显示的会话数。归档最后一个引用托管目录或工作树的工作区时，Paseo 可能移除对应目录或工作树。请先保存改动。
 
-打开「设置 → 主机 → 插件 → T3 Code」或命令中心的「T3 Code · 功能设置」可以分别调整外观、导航、会话和审阅。关闭「合并同名项目」可让各来源独立显示。切回默认侧栏会隐藏插件的输入框控件、命名栏和对话底部摘要，主题与主动打开的审阅分栏独立保留。
+打开「设置 → 主机 → 插件 → T3 Code」或命令中心的「T3 Code · 功能设置」可以分别调整外观、导航、会话和审阅。「合并同一主机的同名项目」只合并该主机上的同名目录，关闭后每个目录独立显示。切回默认侧栏会隐藏插件的输入框控件、命名栏和对话底部摘要，主题与主动打开的审阅分栏独立保留。
 
 ## 新会话和模型
 
@@ -90,7 +91,7 @@ paseo plugin add github:muyouluo/oh-my-paseo-plugins:themes/t3code
 
 ## 设计参考
 
-本插件由社区独立制作。侧栏的分层和项目边界参考 [Apple](https://developer.apple.com/design/human-interface-guidelines/sidebars)、[ChatGPT](https://help.openai.com/en/articles/10169521-projects-in-chatgpt)、[Antigravity](https://antigravity.google/docs/side-panel/) 和 [Orca](https://orca.dev/docs/model/worktrees)。同名项目共用标题，执行操作时仍能辨认主机和目录。
+本插件由社区独立制作。侧栏的分层和项目边界参考 [Apple](https://developer.apple.com/design/human-interface-guidelines/sidebars)、[ChatGPT](https://help.openai.com/en/articles/10169521-projects-in-chatgpt)、[Antigravity](https://antigravity.google/docs/side-panel/) 和 [Orca](https://orca.dev/docs/model/worktrees)。不同主机的项目各自保留标题，操作菜单显示对应的主机和目录。
 
 整理会话时保留常用筛选，把归档和管理操作放在会话旁。相关参考包括 [Codex](https://help.openai.com/en/articles/20001333-archiving-and-deleting-codex-chats-in-the-chatgpt-app)、[Claude Code](https://code.claude.com/docs/en/desktop#manage-sessions)、[ZCode](https://zcode.z.ai/cn/docs/task-management)、[DeepSeek 示例](https://github.com/deepseek-ai/chat-demo/blob/main/src/components/sider/SessionItem.tsx)、[Zed](https://zed.dev/docs/ai/parallel-agents) 和 [T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/user/thread-sidebar.md)。审阅和配色另参考 T3 Code 的[按轮次查看差异](https://github.com/pingdotgg/t3code/blob/main/apps/web/src/components/DiffPanel.tsx)、[桌面端配色](https://github.com/pingdotgg/t3code/blob/main/apps/web/src/themePalette.ts#L466-L475)及[侧栏样式](https://github.com/pingdotgg/t3code/blob/main/apps/web/src/index.css#L1437-L1479)。
 

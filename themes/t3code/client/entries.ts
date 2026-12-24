@@ -26,6 +26,7 @@ type ProjectFields = Extra & {
   merged: boolean;
   label: string;
   iconKey: string;
+  legacyIconKey?: string;
 };
 export type ProjectEntry = ProjectFields & ({ kind: "project" } | { kind: "source" });
 export type Entry = Group | Session | ProjectEntry;
@@ -46,20 +47,26 @@ type Section = { key: string; label: string; members: Origin[]; rank: number; pi
 export const compareLabels = (a: string, b: string) =>
   a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0);
 
+// Only directories on a single host can share a header. Use the shortest
+// distinct path suffix instead of repeating that host on every directory.
 function labels(members: readonly Origin[]) {
   const parts = members.map((m) => m.path.split(/[\\/]+/).filter(Boolean));
   return members.map((member, i) => {
-    const siblings = members
-      .map((_, j) => j)
-      .filter((j) => i !== j && members[j].ref.hostId === member.ref.hostId);
-    if (!siblings.length) return member.host;
     for (let size = 1; size <= parts[i].length; size++) {
       const end = parts[i].slice(-size).join("/");
-      if (siblings.every((j) => parts[j].slice(-size).join("/") !== end))
-        return member.host + " · " + end;
+      if (parts.every((path, j) => i === j || path.slice(-size).join("/") !== end)) return end;
     }
-    return member.host + " · " + member.ref.id.slice(-6);
+    return member.ref.id.slice(-6);
   });
+}
+
+export function projectHostLabel(
+  project: ProjectEntry,
+  activeHost: string | undefined,
+  multi: boolean,
+) {
+  if (project.kind === "source" || !multi || project.ref.hostId === activeHost) return "";
+  return project.host;
 }
 
 // Group the complete catalog before applying filters. A presentation group never
@@ -74,7 +81,10 @@ export function projectRows(
   const sections = new Map<string, Section>();
   for (const project of projects) {
     const label = project.name.trim().normalize("NFC");
-    const key = merge && label ? "title/" + label : "ref/" + project.ref.key;
+    const key =
+      merge && label
+        ? "host-title/" + JSON.stringify([project.ref.hostId, label])
+        : "ref/" + project.ref.key;
     const section = sections.get(key) ?? {
       key,
       label,
@@ -96,16 +106,12 @@ export function projectRows(
       compareLabels(a.key, b.key),
   )) {
     const { key, label, members } = section;
-    members.sort(
-      (a, b) =>
-        compareLabels(a.host, b.host) ||
-        compareLabels(a.path, b.path) ||
-        compareLabels(a.ref.key, b.ref.key),
-    );
+    members.sort((a, b) => compareLabels(a.path, b.path) || compareLabels(a.ref.key, b.ref.key));
     // The default icon stays tied to the same origin through a pin or filter.
     const representative = members[0].ref;
     if (section.pinned) members.sort((a, b) => Number(b.pinned) - Number(a.pinned));
     const merged = members.length > 1;
+    const legacyIconKey = merge && label ? "title/" + label : undefined;
     const first = members.find((m) => m.visible);
     if (!first) continue;
     const expanded = !collapsed.has(key);
@@ -120,6 +126,7 @@ export function projectRows(
       online: members.some((m) => m.visible && m.online),
       label,
       iconKey: merged ? key : first.ref.key,
+      legacyIconKey,
     });
     if (!expanded) continue;
     const sourceLabels = merged ? labels(members) : [];
@@ -138,6 +145,7 @@ export function projectRows(
           expanded: !collapsed.has(foldKey),
           merged,
           iconKey: key,
+          legacyIconKey,
         });
         if (collapsed.has(foldKey)) continue;
       }

@@ -13,8 +13,14 @@ import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import { ActionRow, rowPress, type WorkspaceTarget } from "./Actions";
 import { ProjectMark } from "./ProjectMark";
 import { aliasKey } from "./navigation";
-import { activity, archiveBlockedReason, timestamp } from "./status";
-import type { Entry, Group, ProjectEntry, Session } from "./entries";
+import { activity, activityTime, archiveBlockedReason } from "./status";
+import {
+  projectHostLabel,
+  type Entry,
+  type Group,
+  type ProjectEntry,
+  type Session,
+} from "./entries";
 
 type Sidebar = PluginSidebarViewProps;
 type Props = {
@@ -58,7 +64,7 @@ function touch(view: Sidebar) {
 }
 
 // FlatList relies on these exact dimensions for scroll restoration. All rows
-// share a leading axis and a right edge for timestamps and counts.
+// share a leading axis and a right edge for status and counts.
 export function measure(view: Sidebar) {
   const height = Math.max(
     touch(view) ? 46 : 34,
@@ -88,6 +94,18 @@ function GitStat({ view, diff }: { view: Sidebar; diff: WorkspaceTarget["diff"] 
   );
 }
 
+function Disclosure({ view, expanded }: { view: Sidebar; expanded: boolean }) {
+  return (
+    <View style={{ width: 14, flexShrink: 0 }}>
+      <Icon
+        name={expanded ? "ChevronDown" : "ChevronRight"}
+        size={14}
+        color={view.theme.colors.foregroundMuted}
+      />
+    </View>
+  );
+}
+
 function Project({
   item,
   view,
@@ -104,8 +122,9 @@ function Project({
   const source = item.kind === "source";
   const group = !source && merged;
   const title = project?.displayName || label;
-  const showHost = !source && !group && multi;
-  const origin = source ? label : host;
+  const activeHost = view.active.agent?.hostId ?? view.active.workspace?.hostId;
+  const showHost = projectHostLabel(item, activeHost, multi);
+  const origin = source ? host + " · " + label : host;
   const size = fontSize?.sm ?? 12;
   const editIcon = () => setEditing(true);
 
@@ -125,6 +144,7 @@ function Project({
             project={ref}
             label={title}
             iconKey={iconKey}
+            legacyIconKey={item.legacyIconKey}
             source={source}
             editing={editing}
             setEditing={setEditing}
@@ -133,17 +153,15 @@ function Project({
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded }}
-          ref={hint(source ? origin : title)}
-          accessibilityLabel={[title, group ? null : origin, !online && "离线"]
-            .filter(Boolean)
-            .join(" · ")}
+          ref={hint(title + " · " + origin)}
+          accessibilityLabel={[title, origin, !online && "离线"].filter(Boolean).join(" · ")}
           onPress={rowPress(() => fold(item.foldKey))}
           onLongPress={menu}
           style={[line, flex, { height, paddingRight: group || compact ? 10 : 28 }]}
         >
           {source ? (
             <View style={[center, { width: compact ? 44 : 34 }]}>
-              <Icon name="Server" size={14} color={c.foregroundMuted} />
+              <Icon name="Folder" size={14} color={c.foregroundMuted} />
             </View>
           ) : null}
           <View style={[line, flex, { gap: 5 }]}>
@@ -158,27 +176,27 @@ function Project({
             >
               {label}
             </Text>
+            <Disclosure view={view} expanded={expanded} />
             {pinned && (!group || !expanded) ? (
-              <Icon name="Pin" size={12} color={c.accent} />
+              <View style={{ width: 12, flexShrink: 0 }}>
+                <Icon name="Pin" size={12} color={c.accent} />
+              </View>
             ) : null}
-            <Icon
-              name={expanded ? "ChevronDown" : "ChevronRight"}
-              size={13}
-              color={c.foregroundMuted}
-            />
           </View>
-          {showHost || !online ? (
+          {showHost ? (
             <Text
               numberOfLines={1}
-              style={{
-                maxWidth: "32%",
-                marginLeft: 4,
-                fontSize: size,
-                color: c.foregroundMuted,
-              }}
+              style={{ maxWidth: "32%", marginLeft: 4, fontSize: size, color: c.foregroundMuted }}
             >
-              {showHost ? host : ""}
-              {!online ? (showHost ? " · 离线" : "离线") : ""}
+              {showHost}
+            </Text>
+          ) : null}
+          {!online ? (
+            <Text
+              numberOfLines={1}
+              style={{ fontSize: size, marginLeft: 4, color: c.foregroundMuted }}
+            >
+              离线
             </Text>
           ) : null}
         </Pressable>
@@ -215,6 +233,7 @@ function Project({
       ) : project ? (
         <ActionRow
           view={view}
+          suspendHover={editing}
           target={{ ref, name: title, path: project.rootPath, host, online, pinned, editIcon }}
         >
           {contents}
@@ -290,14 +309,13 @@ function Conversation({
   const title = agent.title || agent.model || agent.provider;
   const name = agent.alias || workspace?.title || title;
   const favorite = pinned || workspace?.pinned;
-  // Keep the state marker visible when the trailing time gives way to tools.
   const {
     label: status,
     color,
     icon,
   } = badge(state, !!item.single?.unresolved, item.retained, ink);
-  // Unread already has a leading dot and a stronger title. Keep the
-  // timestamp so the latest activity remains visible in the queue.
+  const lastActivity = activityTime(agent.lastActivityAt);
+  // Unread already has a leading dot and a stronger title.
   const trailing = online && state !== "unread" ? status : undefined;
   const blockedReason = archiveBlockedReason(agent, online, !!urgency);
 
@@ -316,6 +334,7 @@ function Conversation({
         workspace,
         workspaceId: agent.workspaceId,
         provider: agent.provider,
+        lastActivity,
         blockedReason,
       }}
     >
@@ -324,7 +343,7 @@ function Conversation({
           accessibilityRole="button"
           accessibilityState={{ selected: active }}
           aria-current={active ? "page" : undefined}
-          ref={hint([name, agent.provider, host, status].filter(Boolean).join(" · "))}
+          ref={hint([name, agent.provider, host, status, lastActivity].filter(Boolean).join(" · "))}
           accessibilityLabel={[name, status, favorite && "已置顶", agent.provider, host]
             .filter(Boolean)
             .join(" · ")}
@@ -339,6 +358,8 @@ function Conversation({
             {
               height,
               paddingLeft: workspace ? 0 : 17,
+              // Keep titles stable when the archive shortcut appears.
+              paddingRight: !compact && !blockedReason ? 30 : 10,
               borderRadius: 8,
               backgroundColor: active ? ink.active : pressed || hover ? ink.hover : "transparent",
             },
@@ -387,27 +408,11 @@ function Conversation({
             {name}
           </Text>
           {workspace && item.single?.stats ? <GitStat view={view} diff={workspace.diff} /> : null}
-          <View
-            pointerEvents="none"
-            style={{
-              minWidth: 34,
-              alignItems: "flex-end",
-              paddingLeft: 8,
-              paddingRight: 10,
-              opacity: hover && !blockedReason ? 0 : 1,
-            }}
-          >
-            <Text
-              numberOfLines={1}
-              style={{
-                ...numbers,
-                fontSize: fontSize?.sm ?? 12,
-                color: trailing ? color : ink.detail,
-              }}
-            >
-              {trailing || timestamp(agent.lastActivityAt)}
+          {trailing ? (
+            <Text numberOfLines={1} style={{ marginLeft: 8, fontSize: fontSize?.sm ?? 12, color }}>
+              {trailing}
             </Text>
-          </View>
+          ) : null}
         </Pressable>
       )}
     </ActionRow>
@@ -474,6 +479,28 @@ function Workspace({
             ? ink.work
             : ink.detail;
 
+  const details = (
+    <>
+      {status ? (
+        <Text
+          numberOfLines={1}
+          style={{ maxWidth: "40%", marginLeft: 4, fontSize: fontSize?.sm ?? 12, color: textColor }}
+        >
+          {status}
+        </Text>
+      ) : null}
+      {item.stats ? <GitStat view={view} diff={workspace.diffStat} /> : null}
+      {visibleCount ? (
+        <Text
+          numberOfLines={1}
+          style={{ ...numbers, marginLeft: 8, fontSize: fontSize?.sm ?? 12, color: ink.detail }}
+        >
+          {visibleCount > 99 ? "99+" : visibleCount}
+        </Text>
+      ) : null}
+    </>
+  );
+
   return (
     <ActionRow view={view} target={target}>
       {(menu, hover) => (
@@ -484,25 +511,12 @@ function Workspace({
             {
               height,
               borderRadius: 8,
+              paddingRight: 10,
               backgroundColor: current ? ink.active : hover ? ink.hover : "transparent",
             },
           ]}
         >
           {current ? <Outline color={ink.outline} /> : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={(hasChildren ? (expanded ? "折叠" : "展开") : "打开") + name}
-            accessibilityState={hasChildren ? { expanded } : undefined}
-            onPress={() => (hasChildren ? fold(ref.key) : view.navigation.openWorkspace(ref))}
-            onLongPress={menu}
-            style={[center, { height, width: compact ? 44 : 34 }]}
-          >
-            <Icon
-              name={hasChildren ? (expanded ? "ChevronDown" : "ChevronRight") : "Layers"}
-              size={14}
-              color={c.foregroundMuted}
-            />
-          </Pressable>
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ selected: current }}
@@ -513,45 +527,44 @@ function Workspace({
               .join(" · ")}
             onLongPress={menu}
             onPress={rowPress(() => view.navigation.openWorkspace(ref))}
-            style={[line, flex, { height, gap: 4, paddingRight: 10 }]}
+            style={[line, { height, minWidth: 0, flexShrink: 1, flexGrow: hasChildren ? 0 : 1 }]}
           >
-            {pinned ? <Icon name="Pin" color={c.accent} size={12} /> : null}
+            <View style={[center, { width: compact ? 44 : 34 }]}>
+              {pinned ? (
+                <Icon name="Pin" color={c.accent} size={12} />
+              ) : (
+                <Icon name="Layers" size={14} color={c.foregroundMuted} />
+              )}
+            </View>
             <Text
               numberOfLines={1}
-              style={[
-                flex,
-                {
-                  fontSize: fontSize?.base ?? 14,
-                  color: hasChildren ? ink.text : ink.normal,
-                  fontWeight: "500",
-                },
-              ]}
+              style={{
+                flexShrink: 1,
+                flexGrow: hasChildren ? 0 : 1,
+                fontSize: fontSize?.base ?? 14,
+                color: hasChildren ? ink.text : ink.normal,
+                fontWeight: "500",
+              }}
             >
               {name}
             </Text>
-            {status ? (
-              <Text
-                numberOfLines={1}
-                style={{ maxWidth: "30%", fontSize: fontSize?.sm ?? 12, color: textColor }}
-              >
-                {status}
-              </Text>
-            ) : null}
-            {item.stats ? <GitStat view={view} diff={workspace.diffStat} /> : null}
-            {visibleCount ? (
-              <Text
-                numberOfLines={1}
-                style={{
-                  ...numbers,
-                  marginLeft: 4,
-                  fontSize: fontSize?.sm ?? 12,
-                  color: ink.detail,
-                }}
-              >
-                {visibleCount > 99 ? "99+" : visibleCount}
-              </Text>
-            ) : null}
+            {!hasChildren ? details : null}
           </Pressable>
+          {hasChildren ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={(expanded ? "折叠" : "展开") + name}
+              accessibilityState={{ expanded }}
+              onPress={rowPress(() => fold(ref.key))}
+              onLongPress={menu}
+              style={[line, { height, flexGrow: 1 }]}
+            >
+              <View style={[line, { minWidth: compact ? 34 : 23, paddingLeft: 5, flexGrow: 1 }]}>
+                <Disclosure view={view} expanded={expanded} />
+              </View>
+              {details}
+            </Pressable>
+          ) : null}
         </View>
       )}
     </ActionRow>

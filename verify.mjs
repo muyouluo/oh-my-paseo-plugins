@@ -3,7 +3,7 @@ import "./verify-archive.mjs";
 import "./verify-colors.mjs";
 import "./verify-review.mjs";
 import "./verify-switcher.mjs";
-import { projectRows, entryKey } from "./themes/t3code/client/entries.ts";
+import { projectRows, entryKey, projectHostLabel } from "./themes/t3code/client/entries.ts";
 import { applyModel, discovering, availableModels } from "./themes/t3code/client/models.ts";
 import {
   mergeSingle,
@@ -19,6 +19,7 @@ import assert from "node:assert/strict";
 import { reviewTarget, appendQuote, undoQuote } from "./themes/t3code/client/session.ts";
 import {
   activity,
+  activityTime,
   archiveBlockedReason,
   needsAttention,
   workspaceApproval,
@@ -306,6 +307,8 @@ function verifySession() {
 }
 verifySession();
 function verifyActivity() {
+  assert.equal(activityTime("2026-04-02T08:05:42"), "最近活动 2026/4/2 08:05");
+  assert.equal(activityTime("invalid"), undefined);
   const read = { status: "error", requiresAttention: false, backgroundWork: { count: 0 } };
   const idle = { ...read, status: "idle" };
   assert.equal(archiveBlockedReason(idle, true, false), undefined);
@@ -396,16 +399,36 @@ function verifyProjectListing() {
   const rows = listing(all);
   assert.deepEqual(
     rows.map((r) => r.label),
-    ["Orbit", "Home · dev/Orbit", "Home · core/Orbit", "Office", "Atlas"],
+    ["Orbit", "Orbit", "dev/Orbit", "core/Orbit", "Atlas"],
   );
   assert.deepEqual(
     rows.filter((r) => r.kind === "source").map((r) => r.ref.key),
-    ["3", "1", "2"],
+    ["3", "1"],
   );
   assert.equal(new Set(rows.map(entryKey)).size, rows.length);
   assert.deepEqual(listing([...all].reverse()).map(entryKey), rows.map(entryKey));
   const pinnedOffice = listing([one, { ...two, pinned: true }, three, four]);
-  assert.equal(pinnedOffice[1].ref.key, two.ref.key);
+  assert.equal(pinnedOffice[0].ref.key, two.ref.key);
+  assert.equal(pinnedOffice[1].pinned, false);
+  assert.equal(rows[0].host, "Office");
+  assert.equal(rows[1].host, "Home");
+  assert.equal(rows[1].iconKey, rows[2].iconKey);
+  assert.notEqual(rows[0].iconKey, rows[1].iconKey);
+  const pair = listing([one, two]);
+  assert.deepEqual(pair.map((entry) => entry.kind), ["project", "project"]);
+  assert.deepEqual(pair.map((entry) => entry.iconKey), ["2", "1"]);
+  assert.deepEqual(pair.map((entry) => entry.legacyIconKey), ["title/Orbit", "title/Orbit"]);
+  assert.deepEqual(pair.map((entry) => projectHostLabel(entry, "Office", true)), ["", "Home"]);
+  assert.deepEqual(pair.map((entry) => projectHostLabel(entry, "Home", true)), ["Office", ""]);
+  assert.deepEqual(pair.map((entry) => projectHostLabel(entry, undefined, true)), ["Office", "Home"]);
+  assert.equal(projectHostLabel(pair[0], "Home", false), "");
+  assert.equal(projectHostLabel(rows[2], "Office", true), "");
+  const sameHostLabel = listing([one, { ...two, host: "Home" }]);
+  assert.equal(sameHostLabel.length, 2);
+  assert.equal(projectHostLabel(sameHostLabel[0], "Home", true), "Home");
+  const contents = new Map([["1", [{kind: "workspace", ref: {key:"home"}}]], ["2", [{kind: "workspace", ref: {key:"office"}}]]]);
+  const separate = projectRows([one,two], contents, new Set([pair[0].foldKey]), true, "created");
+  assert.deepEqual(separate.map((e) => e.ref.key), ["2", "1", "home"]);
   assert.equal(pinnedOffice[0].ref.key, rows[0].ref.key);
   const hiddenPin = listing(
     [one, { ...two, pinned: true, visible: false }, three, four],
@@ -418,13 +441,13 @@ function verifyProjectListing() {
   assert.equal(listing(all, true, "name")[0].label, "Atlas");
   assert.equal(listing([...all.slice(0, 3), { ...four, pinned: true }])[0].label, "Atlas");
   const filtered = listing([one, { ...two, visible: false }, { ...three, visible: false }, four]);
-  assert.equal(entryKey(filtered[0]), entryKey(rows[0]));
-  assert.equal(filtered[0].ref.key, rows[0].ref.key); // Filtering keeps the same group icon.
-  assert.equal(filtered[1].label, "Home · core/Orbit");
+  assert.equal(entryKey(filtered[0]), entryKey(rows[1]));
+  assert.equal(filtered[0].ref.key, rows[1].ref.key); // Filtering keeps the same group icon.
+  assert.equal(filtered[1].label, "core/Orbit");
   assert.equal(filtered[1].ref.key, "1");
-  assert.equal(listing(all, true, "created", new Set([rows[0].foldKey])).length, 2);
-  assert.equal(listing([one, { ...two, name: "orbit" }]).length, 2);
-  assert.equal(listing([one, { ...two, online: false }])[2].online, false);
+  assert.equal(listing(all, true, "created", new Set([rows[1].foldKey])).length, 3);
+  assert.equal(listing([one, { ...three, name: "orbit" }]).length, 2);
+  assert.equal(listing([one, { ...two, online: false }])[0].online, false);
 }
 verifyProjectListing();
 function verifySidebar() {

@@ -36,6 +36,14 @@ export function workspaceApproval(indicator: string, online: boolean) {
   return online && indicator === "needs_input";
 }
 
+export function activityTime(value: string) {
+  const time = new Date(value);
+  if (Number.isNaN(time.getTime())) return undefined;
+  const hh = String(time.getHours()).padStart(2, "0");
+  const mm = String(time.getMinutes()).padStart(2, "0");
+  return `最近活动 ${time.getFullYear()}/${time.getMonth() + 1}/${time.getDate()} ${hh}:${mm}`;
+}
+
 export function timestamp(value: string) {
   const time = new Date(value);
   const today = new Date();
