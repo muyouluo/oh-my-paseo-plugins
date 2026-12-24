@@ -2,7 +2,12 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { projectIcons } from "./shared/projectIcons";
 import { namedRequest } from "./shared/naming";
 import { removeSession } from "./shared/deleteSession";
-import { deleteSession, deletionHost, withCleanupLock } from "./server/deleteSession";
+import {
+  cleanupDeadline,
+  deleteSession,
+  deletionHost,
+  withCleanupLock,
+} from "./server/deleteSession";
 import { advanceCleanup, inspectCleanup } from "./shared/cleanup";
 import { advance, inspect } from "./server/cleanup";
 
@@ -11,13 +16,14 @@ export default function register(server: PluginServerContext) {
   server.registerSettings(projectIcons);
   server.handle(removeSession, deleteSession);
   server.handle(inspectCleanup, async (target, context) => {
-    await deletionHost(target.hostId, context);
+    await deletionHost(target.hostId, context, true);
     return inspect(target, context.paseo);
   });
   server.handle(advanceCleanup, (input, context) =>
     withCleanupLock(input.target.workspaceId, async () => {
-      const remove = await deletionHost(input.target.hostId, context);
-      return advance(input, context.paseo, remove);
+      const checkTime = cleanupDeadline();
+      const remove = await deletionHost(input.target.hostId, context, true);
+      return advance(input, context.paseo, remove, checkTime);
     }),
   );
   return server.addHook("workspace.create.before", async ({ request }) => namedRequest(request));

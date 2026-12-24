@@ -1,5 +1,6 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { CleanupPlan } from "../shared/cleanup";
+import { checkAll, listSessions } from "../shared/inventory";
 import { checkSession } from "../shared/sessionGuard";
 import { checkWorkspace, finishArchive, type WorkspaceIdentity } from "../shared/workspaceGuard";
 
@@ -13,49 +14,7 @@ export async function inspect(target: WorkspaceIdentity, api: Api) {
   const { workspaceId, hostId } = target;
   const workspace = api.workspaces.ref(workspaceId);
   const live = await checkWorkspace(workspace, target);
-  const sessions: CleanupPlan["sessions"] = [];
-  const ids = new Set<string>();
-  const pages = new Set<string>();
-  let cursor: string | undefined;
-  let total: number | undefined;
-  for (;;) {
-    const page = await api.agents.list({
-      filter: {
-        workspaceId,
-        includeArchived: true,
-        includeBackground: true,
-        includeInternal: true,
-      },
-      page: { limit: 200, cursor },
-    });
-    const info = page.pageInfo;
-    if (typeof info.totalCount === "number") {
-      if (total !== undefined && total !== info.totalCount) throw new Error(changed);
-      total = info.totalCount;
-    }
-    for (const { agent } of page.entries) {
-      const id = agent.id;
-      if (
-        !id ||
-        !agent.updatedAt ||
-        ids.has(id) ||
-        agent.workspaceId !== workspaceId ||
-        api.agents.ref(id).address.serverId !== hostId
-      )
-        throw new Error(changed);
-      if (agent.background || agent.internal)
-        throw new Error("工作区包含后台或内部会话，无法安全批量删除");
-      ids.add(id);
-      sessions.push({ id, updatedAt: agent.updatedAt, archivedAt: agent.archivedAt ?? null });
-    }
-    if (info.hasMore === false && !info.nextCursor) break;
-    if (!info.nextCursor || pages.has(info.nextCursor) || !page.entries.length)
-      throw new Error(changed);
-    cursor = info.nextCursor;
-    pages.add(cursor);
-  }
-  if (total !== undefined && total !== sessions.length) throw new Error(changed);
-  sessions.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const sessions = await listSessions(api, { hostId, workspaceId }, "delete");
   return { title: live.title ?? null, sessions };
 }
 
@@ -76,11 +35,17 @@ function verifyRemaining(current: CleanupPlan, plan: CleanupPlan, completed: num
 
 // Check the entire batch before the first irreversible step. Refresh again
 // for every step, even if a previous step just checked this particular ID.
-export async function advance({ target, plan, completed }: Request, api: Api, remove: Remove) {
+export async function advance(
+  { target, plan, completed }: Request,
+  api: Api,
+  remove: Remove,
+  checkTime: () => void,
+) {
   const current = await inspect(target, api);
   verifyRemaining(current, plan, completed);
   const next = current.sessions[0];
   if (!next) {
+    checkTime();
     await finishArchive(api.workspaces.ref(target.workspaceId));
     return { kind: "archived" as const, workspaceId: target.workspaceId };
   }
@@ -93,10 +58,14 @@ export async function advance({ target, plan, completed }: Request, api: Api, re
     }
   }
   if (completed === 0 && current.sessions.length > 1) {
-    for (const item of current.sessions.slice(1)) await check(item);
+    await checkAll(current.sessions.slice(1), async (item) => {
+      checkTime();
+      await check(item);
+    });
     verifyRemaining(await inspect(target, api), plan, completed);
   }
   await check(next);
+  checkTime();
   const result = await remove(next.id);
   if (result.deletedId !== next.id) throw new Error("未收到正确的删除回执，请刷新核对");
   return { kind: "deleted" as const, deletedId: next.id };

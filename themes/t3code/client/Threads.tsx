@@ -1,8 +1,8 @@
 import { ProjectIcons } from "./ProjectMark";
 import { Rename } from "./Naming";
 import { WorkspaceCleanup, type CleanupTarget } from "./WorkspaceCleanup";
-import { useLayoutEffect, useRef, useState } from "react";
-import { SidebarRow, measure } from "./Rows";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { SidebarMotion, SidebarRow, measure } from "./Rows";
 import { Toolbar, type Filter } from "./Toolbar";
 import {
   type Entry,
@@ -118,6 +118,12 @@ export function Threads(view: PluginSidebarViewProps) {
   const matchingProjects = new Set(catalog.filter((p) => p.matched).map((p) => p.ref.key));
   const [finished, archived] = useState<WorkspaceRef | null>(null);
   const [awaitingSync, waitForSync] = useState<Set<string>>(empty);
+  // A reconnect or a quick undo can skip the event where the row is absent.
+  useEffect(() => {
+    if (!awaitingSync.size) return;
+    const timeout = setTimeout(() => waitForSync(empty), 5000);
+    return () => clearTimeout(timeout);
+  }, [awaitingSync]);
   const workspaceGroups = useWorkspaces({
     where: (w) => !w.background,
     orderBy: newestCreated,
@@ -242,9 +248,10 @@ export function Threads(view: PluginSidebarViewProps) {
       const isShared = shared.has(ref.key);
       const expanded = !!allowed || !closed.has(ref.key);
       const host = hostName(ref.hostId);
-      const count = byWorkspace.get("all/" + ref.key)?.length ?? 0;
+      const allAgents = byWorkspace.get("all/" + ref.key) ?? [];
       const workspace: Group = {
-        count,
+        count: allAgents.length,
+        sessionIds: allAgents.map((a) => a.id).sort(),
         visibleCount: agents.length,
         kind: "workspace",
         ref,
@@ -428,26 +435,30 @@ export function Threads(view: PluginSidebarViewProps) {
         />
       )}
       <ProjectIcons>
-        <FlatList
-          {...position}
-          stickyHeaderIndices={
-            grouped
-              ? rows.flatMap((item, index) => (item.kind === "host" ? [index] : []))
-              : undefined
-          }
-          getItemLayout={(_, index) => layout[index]}
-          contentContainerStyle={{ paddingBottom }}
-          data={rows}
-          keyExtractor={entryKey}
-          renderItem={render}
-          keyboardShouldPersistTaps="handled"
-          style={flex}
-          ListEmptyComponent={
-            <Text style={{ padding: 14, color: c.foregroundMuted, fontSize: fontSize?.base ?? 14 }}>
-              {query ? "没有匹配的会话" : noItems}
-            </Text>
-          }
-        />
+        <SidebarMotion>
+          <FlatList
+            {...position}
+            stickyHeaderIndices={
+              grouped
+                ? rows.flatMap((item, index) => (item.kind === "host" ? [index] : []))
+                : undefined
+            }
+            getItemLayout={(_, index) => layout[index]}
+            contentContainerStyle={{ paddingBottom }}
+            data={rows}
+            keyExtractor={entryKey}
+            renderItem={render}
+            keyboardShouldPersistTaps="handled"
+            style={flex}
+            ListEmptyComponent={
+              <Text
+                style={{ padding: 14, color: c.foregroundMuted, fontSize: fontSize?.base ?? 14 }}
+              >
+                {query ? "没有匹配的会话" : noItems}
+              </Text>
+            }
+          />
+        </SidebarMotion>
       </ProjectIcons>
     </View>
   );

@@ -9,6 +9,7 @@ export const removeSession = defineRpc({
       workspaceId: z.string().min(1),
       path: z.string().min(1),
       agentId: z.string().uuid(),
+      updatedAt: z.string().min(1),
     })
     .strict(),
   output: z.object({ deletedId: z.string().uuid() }),

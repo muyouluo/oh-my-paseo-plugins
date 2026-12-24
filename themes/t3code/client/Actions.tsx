@@ -1,11 +1,12 @@
 import { fieldOutline, hint, menuKeys, navigateMenu } from "./web";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { View, Pressable, Text, type GestureResponderEvent } from "react-native";
 import { DesktopMenu, type Anchor } from "./DesktopMenu";
 import { Icon, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import {
   getPaseoClient,
   useAgent,
+  usePaseo,
   useRpc,
   useSettings,
   type WorkspaceRef,
@@ -30,7 +31,8 @@ type Common = {
 export type WorkspaceTarget = Common & {
   ref: WorkspaceRef;
   rename: () => void;
-  remove: () => Promise<void>;
+  remove?: () => Promise<void>;
+  sessionIds: readonly string[];
   archived: () => void;
   cleanup: (name: string) => void;
   branch?: string | null;
@@ -45,6 +47,7 @@ type SessionTarget = Common & {
   alias: string;
   originalTitle: string;
   workspaceId: string;
+  updatedAt: string;
   provider: string;
   lastActivity?: string;
   blockedReason: string | undefined;
@@ -68,6 +71,7 @@ export function useSessionInfo(ref: AgentRef | string) {
     ref: a.ref,
     status: a.status,
     workspaceId: a.workspaceId,
+    updatedAt: a.updatedAt,
     attentionReason: a.attentionReason,
     requiresAttention: a.requiresAttention,
     backgroundWork: a.backgroundWork,
@@ -98,6 +102,7 @@ export function sessionTarget(
     pinned,
     alias: agent.alias,
     workspaceId: agent.workspaceId,
+    updatedAt: agent.updatedAt,
     provider: agent.provider,
     lastActivity: activityTime(agent.lastActivityAt),
     blockedReason: archiveBlockedReason(agent, online, pending),
@@ -153,7 +158,7 @@ function useActions(target: Target) {
     target.online,
     session?.workspaceId,
     session?.blockedReason,
-    workspace?.count,
+    workspace?.sessionIds.join(","),
     workspace?.worktree,
   ]);
 
@@ -321,7 +326,7 @@ export function ActionRow({
             target.path,
             session?.workspaceId,
             workspace?.worktree,
-            workspace?.count,
+            workspace?.sessionIds,
           ])}
           view={view}
           target={target}
@@ -350,13 +355,41 @@ export function Options({
   const { version, archiveAgent, toast } = useActions(target);
   const pins = useSettings(bookmarks);
   const remove = useRpc(removeSession);
+  const api = usePaseo();
   const session = "alias" in target ? target : undefined;
   const group = "rename" in target ? target : undefined;
+  const removeRow = group?.remove;
   const { online, host } = target;
   const c = view.theme.colors;
   const sm = view.theme.fontSize?.sm ?? 12;
   const base = view.theme.fontSize?.base ?? 14;
   const [page, go] = useState<"actions" | "archive" | "delete" | "alias">("actions");
+  // A host filter never changes the installation that receives the RPC.
+  const [source, setSource] = useState<string | null>();
+  useEffect(() => {
+    if (target.ref.kind === "project") return;
+    let active = true;
+    void api.hosts.list().then(
+      ({ self }) => {
+        if (active) setSource(self.serverId);
+      },
+      () => {
+        if (active) setSource(null);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [api, target.ref.kind]);
+  const local = source === target.ref.hostId;
+  const [deleteVersion, reviewVersion] = useState<string>();
+  const [ready, allowConfirm] = useState(false);
+  useEffect(() => {
+    if (page !== "archive" && page !== "delete") return;
+    // A double tap on the menu entry must not also activate its confirmation.
+    const timer = setTimeout(() => allowConfirm(true), 400);
+    return () => clearTimeout(timer);
+  }, [page]);
   const [name, input] = useState(session?.alias ?? "");
   const [editingAlias, focusAlias] = useState(false);
   const [expanded, expand] = useState(false);
@@ -545,6 +578,16 @@ export function Options({
         {online && session?.blockedReason && page !== "alias" ? (
           <Text style={{ color: c.statusWarning, fontSize: sm }}>{session.blockedReason}</Text>
         ) : null}
+        {online && actions && (session || group) && source !== undefined && !local ? (
+          <Text style={{ color: c.foregroundMuted, fontSize: sm }}>
+            {source === null
+              ? "无法确认插件所在主机，暂不能删除。"
+              : "永久删除需由「" +
+                host +
+                "」上的插件执行。" +
+                (session ? "请打开会话，使用顶部会话菜单。" : "请在仅连接该主机的客户端操作。")}
+          </Text>
+        ) : null}
       </View>
       {divider}
       {actions ? (
@@ -562,8 +605,11 @@ export function Options({
               {action(
                 "删除会话",
                 "Trash2",
-                () => go("delete"),
-                !online || !!session.blockedReason,
+                () => {
+                  reviewVersion(session.updatedAt);
+                  go("delete");
+                },
+                !online || !local || !!session.blockedReason,
                 true,
               )}
             </>
@@ -580,7 +626,7 @@ export function Options({
                 },
                 !online,
               )}
-              {action("从侧栏移除", "EyeOff", () => void perform(group.remove))}
+              {removeRow ? action("从侧栏移除", "EyeOff", () => void perform(removeRow)) : null}
               {action("归档工作区", "Archive", () => go("archive"), !online)}
               {action(
                 "删除工作区",
@@ -589,7 +635,7 @@ export function Options({
                   close();
                   group.cleanup(group.name);
                 },
-                !online,
+                !online || !local,
                 true,
               )}
             </>
@@ -616,8 +662,16 @@ export function Options({
       ) : deleting ? (
         <>
           <Text style={{ color: c.statusDanger, fontSize: base, padding: 10 }}>
-            永久删除此会话及其 Paseo 历史，所有设备同步，无法恢复。保留工作区、文件和其他会话。
+            永久删除此会话及其 Paseo 历史，所有设备同步，无法恢复。请勿同时在其他设备继续此会话。
           </Text>
+          {deleteVersion !== deleting.updatedAt ? (
+            <Text
+              accessibilityRole="alert"
+              style={{ color: c.statusWarning, padding: 8, fontSize: sm }}
+            >
+              会话已更新，请重新选择。
+            </Text>
+          ) : null}
           {action(
             "确认永久删除",
             "Trash2",
@@ -633,7 +687,11 @@ export function Options({
                 );
                 toast.show(deleting.host + " · 已删除会话「" + shortName(deleting.name) + "」");
               }),
-            !online || !!deleting.blockedReason,
+            !online ||
+              !local ||
+              !ready ||
+              deleteVersion !== deleting.updatedAt ||
+              !!deleting.blockedReason,
             true,
             "确认永久删除会话 · " + host + " · " + deleting.name,
           )}
@@ -663,6 +721,7 @@ export function Options({
               paddingBottom: 6,
             }}
           >
+            归档会关闭此工作区的终端。
             {confirm.worktree
               ? "最后一个工作区移除后，Paseo 可能删除托管工作树。请先保存更改。"
               : "普通项目目录会保留。托管目录在最后一个工作区移除后可能被删除。"}
@@ -679,9 +738,14 @@ export function Options({
                   () => version.current === at,
                 );
                 confirm.archived();
-                toast.show(confirm.host + " · 工作区「" + shortName(confirm.name) + "」已归档");
+                toast.show(
+                  confirm.host +
+                    " · 工作区「" +
+                    shortName(confirm.name) +
+                    "」已归档，可在「命令中心 → 已归档」恢复",
+                );
               }),
-            !online,
+            !online || !ready,
             true,
             "确认归档工作区 · " + host + " · " + confirm.name,
           )}

@@ -10,6 +10,7 @@ export type Group = Extra & {
   hasChildren: boolean;
   unresolved: boolean;
   count: number;
+  sessionIds: string[];
   visibleCount: number;
   // One-click destination of a compact workspace, never its action target.
   single?: Session;

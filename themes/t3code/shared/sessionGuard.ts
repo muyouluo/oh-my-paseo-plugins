@@ -58,6 +58,7 @@ export async function checkSession(
   handle: SessionHandle,
   target: SessionIdentity,
   expected?: { updatedAt: string; archivedAt: string | null },
+  workspaceArchive = false,
 ) {
   const { hostId, agentId, workspaceId, path } = target;
   const archived = expected?.archivedAt;
@@ -105,7 +106,7 @@ export async function checkSession(
     agent.nextTurnPending
   )
     throw new Error("会话尚未空闲，请稍后再试");
-  if (agent.requiresAttention) throw new Error("请先查看会话中的新消息或错误");
+  if (agent.requiresAttention && !workspaceArchive) throw new Error("请先查看会话中的新消息或错误");
   if (background?.length || agent.backgroundWork?.count || agent.waitingOn || agent.localWaitingOn)
     throw new Error("会话仍有后台任务，请等任务结束后再操作");
   if (archived) return;

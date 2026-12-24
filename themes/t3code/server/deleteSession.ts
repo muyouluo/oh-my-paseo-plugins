@@ -2,7 +2,11 @@ import { execCommand, type PluginHandlerContext } from "@getpaseo/plugin/server"
 import { z } from "zod";
 import { checkSession, type SessionIdentity } from "../shared/sessionGuard";
 
-const status = z.object({ serverId: z.string(), home: z.string().min(1) });
+const status = z.object({
+  serverId: z.string(),
+  home: z.string().min(1),
+  connectedDaemon: z.literal("reachable").optional(),
+});
 const result = z.object({ deletedCount: z.literal(1), agentIds: z.tuple([z.string()]) });
 
 const active = new Set<string>();
@@ -18,7 +22,11 @@ export async function withCleanupLock<T>(workspaceId: string, run: () => Promise
 
 // The public 0.22 SDK has archive(), but only the official CLI exposes hard delete.
 // Plugin RPCs run on the installation host, even in a multi-host sidebar.
-export async function deletionHost(hostId: string, context: PluginHandlerContext) {
+export async function deletionHost(
+  hostId: string,
+  context: PluginHandlerContext,
+  workspace = false,
+) {
   if ("account" in context) {
     const account = z
       .object({ service: z.boolean(), permissions: z.array(z.string()) })
@@ -29,7 +37,14 @@ export async function deletionHost(hostId: string, context: PluginHandlerContext
       !account.data.permissions.includes("workspace.write")
     )
       throw new Error("当前账号无权删除会话");
+    if (
+      workspace &&
+      !account.data.permissions.some((p) => p === "workspace.manage" || p === "hub.execute")
+    )
+      throw new Error("当前账号无权归档工作区，已取消删除");
   }
+  if ((await context.paseo.hosts.list()).self.serverId !== hostId)
+    throw new Error("请只连接目标主机后再删除");
   const cli = process.env.PASEO_CLI || "paseo";
   const options = { timeout: 10000, maxBuffer: 1024 * 1024 };
   const daemon = await execCommand(cli, ["daemon", "status", "--json"], options)
@@ -52,14 +67,28 @@ export async function deletionHost(hostId: string, context: PluginHandlerContext
   };
 }
 
-export async function deleteSession(target: SessionIdentity, context: PluginHandlerContext) {
+// The daemon can stop waiting for an RPC without cancelling its JavaScript.
+// Reserve time for the 10 second CLI call within the host's 30 second limit.
+export function cleanupDeadline() {
+  const deadline = performance.now() + 16000;
+  return () => {
+    if (performance.now() >= deadline) throw new Error("核对超时，请刷新后再试");
+  };
+}
+
+export async function deleteSession(
+  target: SessionIdentity & { updatedAt: string },
+  context: PluginHandlerContext,
+) {
+  const checkTime = cleanupDeadline();
   const { agentId, hostId } = target;
   const handle = context.paseo.agents.ref(agentId);
   if (handle.address.serverId !== hostId)
     throw new Error("请在该会话所在主机的 T3 Code 侧栏中删除");
   return withCleanupLock(target.workspaceId, async () => {
     const remove = await deletionHost(hostId, context);
-    await checkSession(handle, target);
+    await checkSession(handle, target, { updatedAt: target.updatedAt, archivedAt: null });
+    checkTime();
     return remove(agentId);
   });
 }

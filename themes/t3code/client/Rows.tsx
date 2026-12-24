@@ -1,7 +1,14 @@
 import { sidebarColors } from "./palettes";
 import { hint } from "./web";
-import { useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import {
+  AccessibilityInfo,
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  Text,
+  View,
+} from "react-native";
 import {
   useProject,
   useWorkspace,
@@ -39,6 +46,48 @@ const line = { flexDirection: "row", alignItems: "center" } as const;
 const center = { justifyContent: "center", alignItems: "center" } as const;
 const flex = { minWidth: 0, flex: 1 };
 const numbers = { fontVariant: ["tabular-nums" as const] };
+
+const ReducedMotion = createContext(true);
+
+// One listener for the sidebar. The native indicator animates without updating
+// the list or scheduling a JavaScript timer for every running conversation.
+export function SidebarMotion({ children }: { children: ReactNode }) {
+  const [reduce, setReduce] = useState(true);
+  useEffect(() => {
+    let pending = true;
+    const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", (value) => {
+      pending = false;
+      setReduce(value);
+    });
+    void AccessibilityInfo.isReduceMotionEnabled().then(
+      (value) => {
+        if (pending) setReduce(value);
+      },
+      () => {
+        /* Keep the static indicator if the system preference is unavailable. */
+      },
+    );
+    return () => {
+      pending = false;
+      subscription?.remove();
+    };
+  }, []);
+  return <ReducedMotion.Provider value={reduce}>{children}</ReducedMotion.Provider>;
+}
+
+function RunningIndicator({ color }: { color: string }) {
+  return useContext(ReducedMotion) ? (
+    <Icon name="CircleDashed" color={color} size={14} />
+  ) : (
+    <ActivityIndicator
+      testID="t3-running"
+      accessibilityLabel="运行中"
+      size={Platform.OS === "ios" ? "small" : 14}
+      style={Platform.OS === "ios" ? { transform: [{ scale: 0.7 }] } : undefined}
+      color={color}
+    />
+  );
+}
 
 // The light palette selects a white row on an almost white sidebar. Paint
 // the outline over it so focus never changes text width or hit positions.
@@ -350,7 +399,7 @@ function badge(
     case "error":
       return { label: "失败", icon: "CircleX", color: ink.failure };
     case "running":
-      return { label: "运行中", icon: "CircleDashed", color: ink.work };
+      return { label: "运行中", icon: null, color: ink.work };
     case "waiting":
       return { label: "等待", icon: "Clock", color: ink.detail };
     case "unread":
@@ -479,6 +528,8 @@ function Conversation({
           <View style={[center, { width: compact ? 44 : 34 }]}>
             {icon ? (
               <Icon name={icon} size={14} color={color} />
+            ) : state === "running" ? (
+              <RunningIndicator color={color} />
             ) : state === "unread" ? (
               <View style={{ width: 7, height: 7, backgroundColor: ink.unread, borderRadius: 4 }} />
             ) : favorite ? (
@@ -559,11 +610,13 @@ function Workspace({
     worktree: workspace.kind === "worktree",
     diff: online ? workspace.diffStat : null,
     rename: () => rename(ref),
-    remove: () => remove(ref),
+    sessionIds: item.sessionIds,
+    remove: item.context === undefined ? () => remove(ref) : undefined,
     archived: () => archived(ref),
     cleanup: (label) =>
       cleanup({
         ref,
+        sessionIds: item.sessionIds,
         host,
         name: label,
         count,
@@ -659,7 +712,9 @@ function Workspace({
             style={[line, { height, minWidth: 0, flexShrink: 1, flexGrow: hasChildren ? 0 : 1 }]}
           >
             <View style={[center, { width: compact ? 44 : 34 }]}>
-              {pinned ? (
+              {online && !expanded && workspace.indicator === "running" && !unresolved ? (
+                <RunningIndicator color={ink.work} />
+              ) : pinned ? (
                 <Icon name="Pin" color={c.accent} size={12} />
               ) : (
                 <Icon name="Layers" size={14} color={c.foregroundMuted} />

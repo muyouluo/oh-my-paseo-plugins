@@ -1,4 +1,5 @@
-import { useLayoutEffect } from "react";
+import { useLayoutEffect, useState } from "react";
+import { ApprovalWatch, type Requests } from "./approvals";
 import {
   useHosts,
   useSettings,
@@ -45,8 +46,10 @@ function TabActions(props: PluginButtonContentProps & { agentId: string }) {
   const focused = useWorkspaceLayout(workspaceId, focusedAgent);
   const workspace = useWorkspace(workspaceId, (w) => ({
     hostId: w.hostId,
+    ref: w.ref,
     needsInput: w.indicator === "needs_input",
   }));
+  const [requests, publish] = useState<Requests>(() => new Map());
   const agent = useSessionInfo(agentId);
   const hosts = useHosts();
   const pins = useSettings(bookmarks);
@@ -67,16 +70,19 @@ function TabActions(props: PluginButtonContentProps & { agentId: string }) {
     sourceName(hosts, host.id, host.label),
     hosts.some((h) => h.serverId === host.id && h.status === "online"),
     pins.status === "ready" && pins.values.agents.includes(agent.ref.key),
-    workspace.needsInput,
+    workspace.needsInput && requests.get(workspace.ref.key)?.has(agentId) === true,
   );
   return (
-    <Options
-      key={JSON.stringify([target.ref.key, workspaceId, target.path])}
-      header
-      view={props}
-      target={target}
-      anchor={null}
-      close={close}
-    />
+    <>
+      {workspace.needsInput ? <ApprovalWatch workspace={workspace.ref} publish={publish} /> : null}
+      <Options
+        key={JSON.stringify([target.ref.key, workspaceId, target.path])}
+        header
+        view={props}
+        target={target}
+        anchor={null}
+        close={close}
+      />
+    </>
   );
 }

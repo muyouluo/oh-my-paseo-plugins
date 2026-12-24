@@ -5,7 +5,12 @@ import { registerHooks } from "node:module";
 const resolver = registerHooks({
   resolve(specifier, context, next) {
     return next(
-      ["../shared/sessionGuard", "../shared/workspaceGuard", "./sessionGuard"].includes(specifier)
+      [
+        "../shared/sessionGuard",
+        "../shared/workspaceGuard",
+        "../shared/inventory",
+        "./sessionGuard",
+      ].includes(specifier)
         ? specifier + ".ts"
         : specifier,
       context,
@@ -15,17 +20,28 @@ const resolver = registerHooks({
 const { archiveSession, archiveWorkspace, deleteSession } =
   await import("./themes/t3code/client/archive.ts");
 const { inspect, advance } = await import("./themes/t3code/server/cleanup.ts");
+const { checkActiveIds } = await import("./themes/t3code/shared/inventory.ts");
 resolver.deregister();
 
-const workspace = { ref: { hostId: "home", id: "w" }, path: "/project", worktree: true };
+const workspace = {
+  ref: { hostId: "home", id: "w" },
+  path: "/project",
+  worktree: true,
+  sessionIds: ["s"],
+};
 const session = {
   ref: { hostId: "home", id: "s" },
   path: workspace.path,
   workspaceId: workspace.ref.id,
+  updatedAt: "v1",
 };
 const ready = () => true;
+const expired = () => {
+  throw Error("deadline");
+};
 const idle = {
   id: session.ref.id,
+  updatedAt: session.updatedAt,
   workspaceId: session.workspaceId,
   cwd: session.path,
   status: "idle",
@@ -57,6 +73,10 @@ function fixture() {
   };
   const api = {
     agents: {
+      list: async () => ({
+        entries: [{ agent: idle }],
+        pageInfo: { hasMore: false, totalCount: 1 },
+      }),
       ref: (id) => {
         assert.equal(id, session.ref.id);
         return agent;
@@ -82,6 +102,24 @@ for (const status of ["idle", "closed"]) {
 const noInventory = async () => {
   throw new Error("Background work inventory is unavailable");
 };
+
+{
+  const { api, agent, calls } = fixture();
+  agent.queue.list = async () => ({ held: true, items: [] });
+  await assert.rejects(archiveWorkspace(api, workspace, ready), /队列/);
+  agent.queue.list = async () => ({ held: false, items: ["draft"] });
+  await assert.rejects(archiveWorkspace(api, workspace, ready), /队列/);
+  api.agents.list = async () => ({
+    entries: [{ agent: { ...idle, labels: { "paseo.parent-agent-id": "s" } } }],
+    pageInfo: { hasMore: false },
+  });
+  await assert.rejects(archiveSession(api, session, ready), /子会话/);
+  await assert.rejects(
+    archiveWorkspace(api, { ...workspace, sessionIds: ["different"] }, ready),
+    /变化/,
+  );
+  assert.deepEqual(calls, []);
+}
 
 // The app renders normalized paths, while refresh returns the daemon's native spelling.
 for (const [path, native] of [
@@ -114,7 +152,9 @@ for (const [path, native] of [
     return { deletedId: input.agentId };
   };
   await deleteSession(api, session, ready, remove);
-  assert.deepEqual(deleted, [{ hostId: "home", agentId: "s", workspaceId: "w", path: "/project" }]);
+  assert.deepEqual(deleted, [
+    { hostId: "home", agentId: "s", workspaceId: "w", path: "/project", updatedAt: "v1" },
+  ]);
   await assert.rejects(deleteSession(api, session, ready, async () => ({ deletedId: "wrong" })));
   await assert.rejects(deleteSession(api, session, () => false, remove));
   agent.queue.list = async () => ({ held: false, items: [{}] });
@@ -157,6 +197,7 @@ for (const source of ["backgroundWork", "queue"]) {
 
 for (const change of [
   { id: "another" },
+  { updatedAt: "v2" },
   { workspaceId: "another" },
   { cwd: "/other" },
   { archivedAt: "already" },
@@ -324,20 +365,33 @@ function batch() {
     group,
     queued,
     remove,
-    run: (plan, completed) => advance({ target, plan, completed }, api, remove),
+    run: (plan, completed, checkTime = ready) =>
+      advance({ target, plan, completed }, api, remove, checkTime),
   };
 }
 
 {
   const { api, run, calls } = batch();
   const plan = await inspect(target, api);
+  checkActiveIds(["b"], plan.sessions);
+  assert.throws(
+    () => checkActiveIds(["b", "b"], [...plan.sessions, { id: "c", archivedAt: null }]),
+    /变化/,
+  );
+  assert.throws(() => checkActiveIds(["other"], plan.sessions), /变化/);
+  assert.throws(() => checkActiveIds(["a"], plan.sessions), /变化/);
+  await assert.rejects(run(plan, 0, expired), /deadline/);
+  assert.deepEqual(calls, []);
   assert.deepEqual(
     plan.sessions.map((r) => r.id),
     ["a", "b"],
   );
   assert.deepEqual(await run(plan, 0), { kind: "deleted", deletedId: "a" });
   await assert.rejects(run(plan, 0), /变化/);
+  await assert.rejects(run(plan, 1, expired), /deadline/);
+  assert.deepEqual(calls, ["a"]);
   assert.deepEqual(await run(plan, 1), { kind: "deleted", deletedId: "b" });
+  await assert.rejects(run(plan, 2, expired), /deadline/);
   assert.deepEqual(calls, ["a", "b"]);
   assert.deepEqual(await run(plan, 2), { kind: "archived", workspaceId: "w" });
   assert.deepEqual(calls, ["a", "b", []]);
@@ -370,9 +424,14 @@ for (const patch of [
   queued.clear();
   await run(plan, 0);
   await assert.rejects(
-    advance({ target, plan, completed: 1 }, api, async () => {
-      throw Error("lost response");
-    }),
+    advance(
+      { target, plan, completed: 1 },
+      api,
+      async () => {
+        throw Error("lost response");
+      },
+      ready,
+    ),
     /lost response/,
   );
   await assert.rejects(run(plan, 2), /变化/);
