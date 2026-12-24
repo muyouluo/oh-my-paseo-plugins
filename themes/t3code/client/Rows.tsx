@@ -1,5 +1,5 @@
-import { sidebarColors } from "./palettes";
-import { hint } from "./web";
+import { sidebarColors, schemeFor } from "./palettes";
+import { hint, useBackdropActive } from "./web";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
@@ -47,11 +47,16 @@ const center = { justifyContent: "center", alignItems: "center" } as const;
 const flex = { minWidth: 0, flex: 1 };
 const numbers = { fontVariant: ["tabular-nums" as const] };
 
+const SoftRows = createContext(false);
+function useRowColors(c: Sidebar["theme"]["colors"]) {
+  return sidebarColors(c, useContext(SoftRows));
+}
 const ReducedMotion = createContext(true);
 
 // One listener for the sidebar. The native indicator animates without updating
 // the list or scheduling a JavaScript timer for every running conversation.
-export function SidebarMotion({ children }: { children: ReactNode }) {
+export function SidebarMotion({ children, view }: { children: ReactNode; view: Sidebar }) {
+  const soft = useBackdropActive(schemeFor(view.theme.colors), view.layout.compact);
   const [reduce, setReduce] = useState(true);
   useEffect(() => {
     let pending = true;
@@ -72,7 +77,11 @@ export function SidebarMotion({ children }: { children: ReactNode }) {
       subscription?.remove();
     };
   }, []);
-  return <ReducedMotion.Provider value={reduce}>{children}</ReducedMotion.Provider>;
+  return (
+    <SoftRows.Provider value={soft}>
+      <ReducedMotion.Provider value={reduce}>{children}</ReducedMotion.Provider>
+    </SoftRows.Provider>
+  );
 }
 
 function RunningIndicator({ color }: { color: string }) {
@@ -106,6 +115,7 @@ function RowHighlight({
   return (
     <View
       pointerEvents="none"
+      testID={active ? "t3-row-selected" : "t3-row-hover"}
       style={{
         position: "absolute",
         left: inset,
@@ -140,8 +150,9 @@ export function measure(view: Sidebar) {
 }
 
 function GitStat({ view, diff }: { view: Sidebar; diff: WorkspaceTarget["diff"] }) {
-  if (!diff || !(diff.additions + diff.deletions)) return null;
   const { colors: c, fontSize } = view.theme;
+  const ink = useRowColors(c);
+  if (!diff || !(diff.additions + diff.deletions)) return null;
   const size = fontSize?.sm ?? 12;
   return (
     <Text
@@ -154,8 +165,8 @@ function GitStat({ view, diff }: { view: Sidebar; diff: WorkspaceTarget["diff"] 
         ...numbers,
       }}
     >
-      <Text style={{ color: c.statusSuccess }}>+{diff.additions}</Text>
-      <Text style={{ color: c.statusDanger }}> −{diff.deletions}</Text>
+      <Text style={{ color: ink.unread }}>+{diff.additions}</Text>
+      <Text style={{ color: ink.failure }}> −{diff.deletions}</Text>
     </Text>
   );
 }
@@ -174,7 +185,7 @@ function Disclosure({ view, expanded }: { view: Sidebar; expanded: boolean }) {
 
 function HostRow({ item, view, fold }: Pick<Props, "view" | "fold"> & { item: HostEntry }) {
   const { colors: c, fontSize } = view.theme;
-  const ink = sidebarColors(c);
+  const ink = useRowColors(c);
   const { height, section } = measure(view);
   const { label, projects, online, pending, expanded, hasItems } = item;
   const active = (view.active.agent?.hostId ?? view.active.workspace?.hostId) === item.id;
@@ -199,7 +210,7 @@ function HostRow({ item, view, fold }: Pick<Props, "view" | "fold"> & { item: Ho
             paddingHorizontal: 10,
             borderRadius: 8,
             gap: 8,
-            backgroundColor: pressed || hovered ? c.surface2 : ink.field,
+            backgroundColor: pressed ? ink.active : hovered ? ink.hover : ink.field,
             borderWidth: 1,
             borderColor: ink.fieldBorder,
           },
@@ -266,7 +277,7 @@ function Project({
   const project = useProject(ref);
   const [editing, setEditing] = useState(false);
   const { colors: c, fontSize } = view.theme;
-  const ink = sidebarColors(c);
+  const ink = useRowColors(c);
   const { height, section } = measure(view);
   const compact = touch(view);
   const source = item.kind === "source";
@@ -437,7 +448,7 @@ function Conversation({
   const { ref, pending, online, host, pinned } = item;
   const agent = useSessionInfo(ref);
   const { colors: c, fontSize } = view.theme;
-  const ink = sidebarColors(c);
+  const ink = useRowColors(c);
   const task = item.workspace?.context !== undefined;
   const merged = !!workspace && !task;
   const inset = workspace ? 0 : 17;
@@ -587,7 +598,7 @@ function Workspace({
     item;
   const workspace = useWorkspace(ref);
   const { colors: c, fontSize } = view.theme;
-  const ink = sidebarColors(c);
+  const ink = useRowColors(c);
   const sizes = measure(view);
   const height = item.context !== undefined ? sizes.task : sizes.height;
   const compact = touch(view);
@@ -674,7 +685,12 @@ function Workspace({
       {hasChildren && visibleCount ? (
         <Text
           numberOfLines={1}
-          style={{ ...numbers, marginLeft: 8, fontSize: fontSize?.sm ?? 12, color: ink.detail }}
+          style={{
+            ...numbers,
+            marginLeft: 8,
+            fontSize: fontSize?.sm ?? 12,
+            color: current ? ink.normal : ink.detail,
+          }}
         >
           {visibleCount > 99 ? "99+" : visibleCount}
         </Text>

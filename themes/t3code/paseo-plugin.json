@@ -1,11 +1,11 @@
 {
   "id": "t3code",
   "name": "T3 Code",
-  "description": "按主机浏览项目，集中处理会话与待办。在对话中审阅代码。深浅两款主题，桌面宽屏可独立设置无边界布局和壁纸。",
+  "description": "按主机浏览项目，集中处理会话与待办。在对话中审阅代码。深浅两款主题，桌面宽屏可分别设置无边界布局和动态壁纸。",
   "translations": {
     "en": {
       "name": "T3 Code",
-      "description": "Browse projects by host, manage sessions and review changes inline. Dark and Light support separate borderless and wallpaper preferences on wide screens. Chinese UI."
+      "description": "Browse projects by host, manage sessions and review changes inline. Dark and Light support separate borderless and animated wallpaper preferences on wide screens. Chinese UI."
     },
     "zh-CN": {
       "media": [
@@ -15,7 +15,7 @@
         "snow-zh.png"
       ],
       "name": "T3 Code",
-      "description": "按主机浏览项目，集中处理会话与待办。在对话中审阅代码。深浅两款主题，桌面宽屏可独立设置无边界布局和壁纸。"
+      "description": "按主机浏览项目，集中处理会话与待办。在对话中审阅代码。深浅两款主题，桌面宽屏可分别设置无边界布局和动态壁纸。"
     }
   },
   "media": [

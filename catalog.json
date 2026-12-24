@@ -13,8 +13,8 @@
       "id": "t3code",
       "name": "T3 Code",
       "path": "themes/t3code",
-      "summary": "Browse projects by host with 108 color icons. Hide workspaces locally, archive them or permanently delete their sessions before archiving. Includes inline review and Dark and Light themes with optional borderless layouts and wallpapers. Chinese interface.",
-      "summaryZh": "按主机浏览项目，支持自动配图和 108 个彩色图标。集中查看运行中和待处理会话，可从本设备移除工作区、跨设备归档，或永久删除其中的会话后归档。支持按轮审阅、选行引用，可选深色与浅色主题，桌面宽屏可分别设置无边界布局和壁纸。",
+      "summary": "Browse projects by host with 108 color icons. Hide workspaces locally, archive them or permanently delete their sessions before archiving. Includes inline review and Dark and Light themes with optional borderless layouts and animated lake and snow scenes. Chinese interface.",
+      "summaryZh": "按主机浏览项目，支持自动配图和 108 个彩色图标。集中查看运行中和待处理会话，可从本设备移除工作区、跨设备归档，或永久删除其中的会话后归档。支持按轮审阅、选行引用，可选深色与浅色主题，桌面宽屏支持无边界布局、动态雾湖与圣诞初雪。",
       "preview": "dark.png"
     },
     {

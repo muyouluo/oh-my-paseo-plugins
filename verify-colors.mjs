@@ -45,7 +45,7 @@ for (const [id, canvas, sidebar, message, primary, hover, active] of [
       palette.sidebarHover,
       palette.sidebarSelected,
     ],
-    [canvas, sidebar, message, primary, hover, active],
+    [canvas, sidebar, message, primary, hover, active]
   );
   // The SDK omits sidebar-specific colors and derives accentForeground from the canvas.
   const c = {
@@ -56,6 +56,13 @@ for (const [id, canvas, sidebar, message, primary, hover, active] of [
     foregroundMuted: palette.mutedForeground,
     accent: primary,
   };
+  const soft = sidebarColors(c, true);
+  assert.equal(soft.sidebar, "transparent");
+  assert.equal(soft.fieldBorder, "transparent");
+  assert.notEqual(soft.hover, soft.active);
+  for (const color of [soft.text, soft.normal, soft.detail, soft.work, soft.unread, soft.failure]) {
+    legible(color, id === "dark" ? "#344750" : "#cbd9d9");
+  }
   const ink = sidebarColors(c);
   assert.equal(ink.sidebar, sidebar);
   assert.equal(ink.active, active);
@@ -92,6 +99,7 @@ for (const [id, canvas, sidebar, message, primary, hover, active] of [
   }
   for (const surface of [canvas, c.surface1, c.surface2]) legible(accentInk(c), surface);
   const host = { ...c, accent: "#ff0000", statusSuccess: "#13579b" };
+  assert.deepEqual(sidebarColors(host, true), sidebarColors(host));
   assert.equal(sidebarColors(host).sidebar, host.surface0);
   assert.equal(sidebarColors(host).work, host.accent);
   assert.equal(sidebarColors(host).unread, host.statusSuccess);

@@ -35,3 +35,26 @@ export function forgetPhoto(previous: Appearance): Appearance {
   }
   return next;
 }
+
+// Inspect header fields only. PNG metadata can contain arbitrary text or large profiles.
+export function animatedPhoto(url: string) {
+  if (!url || url.startsWith("data:image/jpeg")) return false;
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const start = url.indexOf(",") + 1,
+    size = Math.floor(((url.length - start) * 3) / 4);
+  const byte = (index: number) => {
+    const group = start + Math.floor((index * 4) / 3);
+    const pair = alphabet.indexOf(url[group]) * 64 + alphabet.indexOf(url[group + 1]);
+    return (pair >> (4 - (index % 3) * 2)) & 255;
+  };
+  const tag = (i: number) => String.fromCharCode(byte(i), byte(i + 1), byte(i + 2), byte(i + 3));
+  if (url.startsWith("data:image/webp")) return size > 20 && tag(12) === "VP8X" && !!(byte(20) & 2);
+  for (let p = 8; p + 12 <= size; ) {
+    const type = tag(p + 4);
+    if (type === "acTL") return true;
+    if (type === "IDAT" || type === "IEND") return false;
+    const length = byte(p) * 0x1000000 + byte(p + 1) * 65536 + byte(p + 2) * 256 + byte(p + 3);
+    p += 12 + length;
+  }
+  return false;
+}

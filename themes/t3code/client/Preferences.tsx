@@ -117,24 +117,125 @@ interface Activation {
   selectView: (active: boolean) => Promise<void>;
 }
 
-export function Preferences({
-  theme,
-  layout,
-  active,
-  selectView,
-}: PluginSurfaceProps & Activation) {
-  const [switching, setSwitching] = useState(false);
-  const [confirmClear, setConfirmClear] = useState<string | null>(null);
+export function Preferences(props: PluginSurfaceProps & Activation) {
+  return (
+    <View style={{ gap: 6 }}>
+      {!props.layout.compact && Platform.OS === "web" && <LocalAppearance theme={props.theme} />}
+      <FeaturePreferences {...props} />
+    </View>
+  );
+}
+
+function LocalAppearance({ theme }: Pick<PluginSurfaceProps, "theme">) {
   const toast = useToast();
   const scheme = schemeFor(theme.colors);
   const wall = useWallpaperPrefs(scheme);
-  function apply(patch: Partial<Layout>) {
+  async function apply(patch: Partial<Layout>) {
     try {
-      wall?.change(patch);
+      await wall?.change(patch);
     } catch {
       toast.error("无法保存外观设置，请检查本机存储空间");
     }
   }
+
+  if (!wall)
+    return (
+      <SettingsSection title="桌面外观">
+        <SettingsCard>
+          <Text style={{ padding: 14, color: theme.colors.foregroundMuted }}>
+            在「设置 → 外观」选 T3 Code Dark 或 Light，回到这里切换无边界和壁纸。
+          </Text>
+        </SettingsCard>
+      </SettingsSection>
+    );
+  return (
+    <SettingsSection title={scheme === "dark" ? "深色外观 · 本机" : "浅色外观 · 本机"}>
+      <SettingsCard>
+        <SettingsSwitch
+          testID="t3-borderless"
+          label="无边界"
+          hint="让侧栏、页签和对话共用背景，隐藏区域之间的分隔线。"
+          value={wall.borderless}
+          onValueChange={(borderless) => apply({ borderless })}
+        />
+        <SettingsSelect<Wallpaper>
+          testID="t3-background"
+          label="背景"
+          hint={
+            wall.suppressed
+              ? "系统当前限制透明效果，暂时使用纯色。"
+              : "深色和浅色分别记忆。在「设置 → 外观」切换 Dark 和 Light。"
+          }
+          value={wall.wallpaper}
+          options={[
+            { value: "solid", label: "纯色" },
+            { value: "mist", label: "雾湖" },
+            { value: "snow", label: "圣诞初雪" },
+            ...(wall.custom ? [{ value: "custom" as const, label: "我的图片" }] : []),
+          ]}
+          onValueChange={(wallpaper) => apply({ wallpaper })}
+        />
+        {wall.animated && (
+          <SettingsSwitch
+            testID="t3-motion"
+            label="背景动效"
+            hint={
+              wall.suppressed
+                ? "系统已停用透明效果，暂不显示背景。"
+                : wall.reduced
+                ? "系统已开启减少动态效果，背景已暂停。"
+                : wall.wallpaper === "mist"
+                ? "薄雾、飞鸟和湖面涟漪。"
+                : wall.wallpaper === "snow"
+                ? "飘雪、炊烟和闪烁的灯光。"
+                : "播放本地动图。"
+            }
+            disabled={wall.reduced || wall.suppressed}
+            value={wall.motion && !wall.reduced && !wall.suppressed}
+            onValueChange={(motion) => apply({ motion })}
+          />
+        )}
+        <SettingsAction
+          testID="t3-image"
+          label="本地图片"
+          hint={
+            wall.broken
+              ? "已保存的图片无法读取，请更换或移除。"
+              : "深浅色共用一张自选图片。支持 JPG、PNG 和动态 WebP，最大 2 MB、1600 万像素。"
+          }
+          actionLabel={wall.custom ? "更换图片" : "选择图片"}
+          onPress={() => {
+            try {
+              wall.choose(() => toast.error("图片不可用或无法保存，请换一张较小的图片"));
+            } catch {
+              toast.error("无法选择图片");
+            }
+          }}
+        />
+        {wall.custom && (
+          <SettingsAction
+            testID="t3-clear-image"
+            label="移除已保存的图片"
+            hint="使用这张图片的外观将恢复纯色。"
+            actionLabel="移除"
+            onPress={async () => {
+              try {
+                await wall.reset();
+              } catch {
+                toast.error("无法清除本地壁纸");
+              }
+            }}
+          />
+        )}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+function FeaturePreferences({ theme, active, selectView }: PluginSurfaceProps & Activation) {
+  const [switching, setSwitching] = useState(false);
+  const [confirmClear, setConfirmClear] = useState<string | null>(null);
+  const toast = useToast();
   const state = useSettings(preferences);
   const history = useSettings(progress);
   async function changeView(value: boolean) {
@@ -180,69 +281,6 @@ export function Preferences({
     );
   return (
     <View style={{ gap: 6 }}>
-      {wall && !layout.compact && (
-        <SettingsSection title={scheme === "dark" ? "深色外观 · 本机" : "浅色外观 · 本机"}>
-          <SettingsCard>
-            <SettingsSwitch
-              testID="t3-borderless"
-              label="无边界"
-              hint="让侧栏、页签和对话共用背景，隐藏区域之间的分隔线。"
-              value={wall.borderless}
-              onValueChange={(borderless) => apply({ borderless })}
-            />
-            <SettingsSelect<Wallpaper>
-              testID="t3-background"
-              label="背景"
-              hint="深色和浅色分别记忆。可在「设置 → 外观」切换 Dark 和 Light。"
-              value={wall.wallpaper}
-              options={[
-                { value: "solid", label: "纯色" },
-                { value: "mist", label: "雾湖" },
-                { value: "snow", label: "圣诞初雪" },
-                ...(wall.custom ? [{ value: "custom" as const, label: "我的图片" }] : []),
-              ]}
-              onValueChange={(wallpaper) => apply({ wallpaper })}
-            />
-            {(wall.wallpaper === "snow" || wall.wallpaper === "custom") && (
-              <SettingsSwitch
-                testID="t3-motion"
-                label="背景动效"
-                hint="飘雪和彩灯或本地动图。系统开启减少动态效果时自动暂停。"
-                value={wall.motion}
-                onValueChange={(motion) => apply({ motion })}
-              />
-            )}
-            <SettingsAction
-              testID="t3-image"
-              label="本地图片"
-              hint="深浅色共用一张自选图片。支持 JPG、PNG 和动态 WebP，最大 2 MB、1600 万像素。"
-              actionLabel={wall.custom ? "更换图片" : "选择图片"}
-              onPress={() => {
-                try {
-                  wall.choose(() => toast.error("图片不可用或无法保存，请换一张较小的图片"));
-                } catch {
-                  toast.error("无法选择图片");
-                }
-              }}
-            />
-            {wall.custom && (
-              <SettingsAction
-                testID="t3-clear-image"
-                label="移除已保存的图片"
-                hint="使用这张图片的外观将恢复纯色。"
-                actionLabel="移除"
-                onPress={() => {
-                  try {
-                    wall.reset();
-                  } catch {
-                    toast.error("无法清除本地壁纸");
-                  }
-                }}
-              />
-            )}
-          </SettingsCard>
-        </SettingsSection>
-      )}
       {sections.map(([section, items]) => (
         <SettingsSection title={section} key={section}>
           <SettingsCard>
@@ -251,9 +289,7 @@ export function Preferences({
                 <SettingsSwitch
                   label="使用 T3 Code 侧栏"
                   hint={
-                    Platform.OS === "web" && !scheme && !layout.compact
-                      ? "在「设置 → 外观」选 T3 Code Dark 或 Light，回到这里切换无边界和壁纸。"
-                      : active
+                    active
                       ? "深浅主题与侧栏可分别设置。"
                       : "开启后可使用下方功能。主题在「外观」中选择。"
                   }

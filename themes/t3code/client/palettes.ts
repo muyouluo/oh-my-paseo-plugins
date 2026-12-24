@@ -71,27 +71,39 @@ export function accentInk(c: Colors) {
   return c.accent;
 }
 
-export function sidebarColors(c: Colors) {
+export function sidebarColors(c: Colors, soft = false) {
   const scheme = schemeFor(c);
   if (scheme) {
     const p = palettes[scheme];
     const dark = scheme === "dark";
     return {
-      sidebar: p.sidebar,
-      hover: p.sidebarHover,
-      active: p.sidebarSelected,
+      sidebar: soft ? "transparent" : p.sidebar,
+      hover: soft ? (dark ? "rgba(228,243,255,.064)" : "rgba(23,76,61,.055)") : p.sidebarHover,
+      active: soft ? (dark ? "rgba(222,241,255,.124)" : "rgba(14,74,58,.116)") : p.sidebarSelected,
       outline: "transparent",
-      field: dark ? "#292c2e" : "#e9edea",
-      fieldBorder: dark ? "#343739" : "#dfe5e1",
-      selectedTab: dark ? p.sidebarSelected : p.raised,
+      field: soft
+        ? dark
+          ? "rgba(217,235,248,.038)"
+          : "rgba(25,77,69,.038)"
+        : dark
+        ? "#292c2e"
+        : "#e9edea",
+      fieldBorder: soft ? "transparent" : dark ? "#343739" : "#dfe5e1",
+      selectedTab: soft
+        ? dark
+          ? "rgba(240,250,255,.12)"
+          : "rgba(255,255,255,.76)"
+        : dark
+        ? p.sidebarSelected
+        : p.raised,
       text: dark ? "#e2e5e4" : "#202b29",
       normal: dark ? "#c2c8c8" : "#414d4b",
-      detail: p.foregroundExtraMuted,
-      work: p.accent,
+      detail: soft ? (dark ? "#c1cfd1" : "#434e4a") : p.foregroundExtraMuted,
+      work: soft && !dark ? "#1c5d4d" : p.accent,
       unread: dark ? "#78d4ac" : "#156454",
       approval: dark ? "#eac18f" : "#8a480f",
       input: dark ? "#b4cbe1" : "#444f91",
-      failure: dark ? "#f1a7a0" : "#a13734",
+      failure: soft ? (dark ? "#ffc1b8" : "#8f2929") : dark ? "#f1a7a0" : "#a13734",
     };
   }
   return {

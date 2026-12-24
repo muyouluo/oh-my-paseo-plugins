@@ -440,7 +440,7 @@ export function Threads(view: PluginSidebarViewProps) {
         />
       )}
       <ProjectIcons>
-        <SidebarMotion>
+        <SidebarMotion view={view}>
           <FlatList
             {...position}
             stickyHeaderIndices={
