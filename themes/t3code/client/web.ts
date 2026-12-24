@@ -1,7 +1,8 @@
 import { Platform } from "react-native";
 
 import { useLayoutEffect, useSyncExternalStore } from "react";
-import { profile } from "./glass";
+import { palettes, type Scheme } from "./palettes";
+import { readAppearance, forgetPhoto, type Appearance, type Layout } from "./appearance";
 import { wallpapers } from "./wallpapers";
 
 // Only for inputs whose enclosing field already draws the focus ring.
@@ -57,8 +58,8 @@ export function navigateMenu(e: KeyEvent, container: unknown) {
   const root = container as KeyEvent["currentTarget"] | null;
   const buttons = Array.from(
     root?.querySelectorAll?.(
-      '[role="button"]:not([aria-disabled="true"]),[role="radio"]:not([aria-disabled="true"])',
-    ) ?? [],
+      '[role="button"]:not([aria-disabled="true"]),[role="radio"]:not([aria-disabled="true"])'
+    ) ?? []
   );
   if (!buttons.length) return;
   const i = buttons.findIndex((button) => Object.is(button, e.target));
@@ -81,45 +82,52 @@ export const menuKeys =
 
 // All browser APIs stay here. Unsupported clients retain the registered palette.
 type Action = () => void;
+
+type Frame = Record<string, string>;
 interface NodeBox {
   setAttribute(k: string, v: string): void;
   removeAttribute(k: string): void;
-  matches(q: string): boolean;
-  addEventListener(name: string, cb: (e: Pointer) => void): void;
-  removeEventListener(name: string, cb: (e: Pointer) => void): void;
   querySelectorAll(q: string): ArrayLike<NodeBox>;
   parentElement: NodeBox | null;
-  clientWidth: number;
-  clientHeight: number;
   isConnected: boolean;
-  getBoundingClientRect(): { x: number; y: number; width: number; height: number };
-  animate(frames: Frame[], opts: { duration: number; fill: string }): Effect;
   appendChild(node: LayerNode): void;
+  animate(frames: Frame[], opts: { duration: number; fill: string }): { cancel: Action };
 }
-type LayerNode = NodeBox & {
-  style: Record<string, string>;
-  remove(): void;
-};
+type LayerNode = NodeBox & { style: Record<string, string>; remove(): void };
 type ImageNode = LayerNode & {
   src: string;
   alt: string;
   decode(): Promise<void>;
+  naturalWidth: number;
+  naturalHeight: number;
 };
-type Mode = keyof typeof wallpapers | "custom" | "stone";
-interface Layer {
-  refresh: Action;
-  dispose: Action;
-}
-interface Group {
+type CanvasNode = LayerNode & {
+  width: number;
+  height: number;
+  getContext(kind: "2d"): {
+    drawImage(i: ImageNode, x: number, y: number): void;
+    clearRect(x: number, y: number, w: number, h: number): void;
+    beginPath(): void;
+    arc(x: number, y: number, r: number, a: number, b: number): void;
+    fill(): void;
+    fillStyle: string;
+    globalAlpha: number;
+  } | null;
+};
+type Change = {
+  type: string;
+  addedNodes: ArrayLike<{ nodeType: number; namespaceURI: string }>;
+  removedNodes: ArrayLike<{ nodeType: number; namespaceURI: string }>;
+};
+const groupKey = Symbol.for("t3code.appearance.v2");
+type Group = {
   listeners: Set<Action>;
-  mode: Mode;
-  serial: number;
-  light: boolean;
-  count: number;
-  active?: Layer;
+  values: Appearance;
   custom: string;
-}
-const groupKey = Symbol.for("t3code.glass.v1");
+  owners: Map<object, Scheme>;
+  mounted?: { scheme: Scheme; layout: Layout; stop: Action };
+  pending: number;
+};
 type Picked = { type: string; size: number };
 interface Browser {
   matchMedia(q: string): {
@@ -135,29 +143,19 @@ interface Browser {
         childList: boolean;
         attributeFilter: string[];
         subtree: boolean;
-      },
+      }
     ): void;
     disconnect(): void;
   };
-  ResizeObserver?: new (run: Action) => { observe(n: NodeBox): void; disconnect(): void };
-  CSS?: { supports(name: string, value: string): boolean };
+
   [groupKey]?: Group;
   document?: {
     body: NodeBox;
-    createElementNS(ns: string, tag: string): LayerNode;
-    createElement(kind: "canvas"): {
-      width: number;
-      height: number;
-      toDataURL(): string;
-      getContext(
-        t: string,
-      ): {
-        drawImage(i: ImageNode, x: number, y: number, w: number, h: number): void;
-        getImageData(x: number, y: number, w: number, h: number): Pixels;
-        createImageData(w: number, h: number): Pixels;
-        putImageData(image: Pixels, x: number, y: number): void;
-      } | null;
-    };
+    hidden: boolean;
+    addEventListener(event: string, run: Action): void;
+    removeEventListener(event: string, run: Action): void;
+    createElement(kind: "div"): LayerNode;
+    createElement(kind: "canvas"): CanvasNode;
     createElement(kind: "img"): ImageNode;
     createElement(kind: "input"): {
       type: string;
@@ -174,12 +172,8 @@ interface Browser {
     onerror: Action;
     readAsDataURL(file: Picked): void;
   };
-  Image: new () => {
-    src: string;
-    decode(): Promise<void>;
-    naturalWidth: number;
-    naturalHeight: number;
-  };
+
+  Image: new () => ImageNode;
   getComputedStyle(n: NodeBox): { backgroundColor: string };
   localStorage: {
     getItem(k: string): string | null;
@@ -188,322 +182,204 @@ interface Browser {
   };
   requestAnimationFrame(cb: (time: number) => void): number;
   cancelAnimationFrame(id: number): void;
-  addEventListener(name: string, cb: Action): void;
-  removeEventListener(name: string, cb: Action): void;
 }
-type Pixels = { data: Uint8ClampedArray };
-type Change = {
-  type: string;
-  addedNodes: ArrayLike<{ nodeType: number; namespaceURI: string }>;
-  removedNodes: ArrayLike<{ nodeType: number; namespaceURI: string }>;
-};
-const lightKey = "t3code.glass.motion",
-  photoKey = "t3code.glass.image",
-  modeKey = "t3code.glass.background";
+const photoKey = "t3code.glass.image"; // Keep user-provided pictures across the upgrade.
+const layoutKey = "t3code.appearance.v2";
+const imageType = /^data:image\/(?:jpeg|webp|png);base64,/;
 function groupFor(w: Browser): Group {
-  if (!w[groupKey]) {
-    let custom = "",
-      mode: Mode = "dusk",
-      light = true;
-    try {
-      const saved = w.localStorage.getItem(photoKey);
-      if (saved && /^data:image\/(?:jpeg|webp|png);base64,/.test(saved)) custom = saved;
-      const m = w.localStorage.getItem(modeKey);
-      if (
-        m === "dusk" ||
-        m === "aqua" ||
-        m === "snow" ||
-        m === "stone" ||
-        (m === "custom" && custom)
-      )
-        mode = m;
-      light = w.localStorage.getItem(lightKey) !== "off";
-    } catch {
-      /* Read-only profiles can use the built-in wallpaper. */
-    }
-    w[groupKey] = { mode, light, custom, count: 0, listeners: new Set(), serial: 0 };
+  const existing = w[groupKey];
+  if (existing) return existing;
+  let custom = "",
+    prefs = null;
+  try {
+    const saved = w.localStorage.getItem(photoKey);
+    if (saved && imageType.test(saved)) custom = saved;
+    prefs = w.localStorage.getItem(layoutKey);
+  } catch {
+    /* Private profiles can still display the default palette. */
   }
-  return w[groupKey];
+  return (w[groupKey] = {
+    listeners: new Set(),
+    owners: new Map(),
+    values: readAppearance(prefs, !!custom),
+    custom,
+    pending: 0,
+  });
 }
-type Frame = Record<string, string>;
-type Effect = { cancel: Action; effect?: { setKeyframes(frames: Frame[]): void } };
-type Pointer = { clientX: number; clientY: number; pointerType: string };
-type Material = { key: string; stop: Action };
-const still = { duration: 1, fill: "both" };
-function shine(w: Browser, node: NodeBox, base: Frame, fx: Effect, large: boolean) {
-  let x = 0.28,
-    y = 0.22,
-    tx = x,
-    ty = y,
-    inside = false,
-    active = node.matches(":focus-within"),
-    level = 0;
-  let burst = 0,
-    raf = 0,
-    last = 0;
-  const motion = w.matchMedia("(prefers-reduced-motion: reduce)");
-  function move(event: Pointer) {
-    if (motion.matches) return;
-    const box = node.getBoundingClientRect();
-    tx = Math.max(0.015, Math.min(0.985, (event.clientX - box.x) / Math.max(1, box.width)));
-    ty = Math.max(0, Math.min(1, (event.clientY - box.y) / Math.max(1, box.height)));
-    if (!inside) {
-      x = tx;
-      y = ty;
-    }
-    inside = event.pointerType !== "touch";
-    start();
-  }
-  function leave() {
-    inside = false;
-    start();
-  }
-  function focus() {
-    active = true;
-    tx = inside ? tx : 0.38;
-    burst = Math.max(0.54, burst);
-    start();
-  }
-  function blur() {
-    active = false;
-    start();
-  }
-  function press(e: Pointer) {
-    move(e);
-    burst = 1;
-    start();
-  }
-  function start() {
-    if (!raf) raf = w.requestAnimationFrame(tick);
-  }
-  function tick(now: number) {
-    raf = 0;
-    const dt = Math.min(55, Math.max(8, now - last));
-    last = now;
-    const ease = 1 - Math.exp(-dt / 56);
-    x += (tx - x) * ease;
-    y += (ty - y) * ease;
-    const target = motion.matches ? 0 : inside ? 1 : active ? 0.36 : 0;
-    level += (target - level) * (1 - Math.exp(-dt / (level > target ? 76 : 137)));
-    burst = motion.matches ? 0 : burst * Math.exp(-dt / 150);
-    const power = level + 0.54 * burst;
-    if (power < 0.006 && target === 0) {
-      fx.effect?.setKeyframes([base, base]);
-      return;
-    }
-    const x1 = (x * 100).toFixed(2) + "% ",
-      x2 = (98 - x * 96).toFixed(2) + "% ";
-    const spread = (large ? 113 : 40) * (1 + burst * 0.56);
-    const glow = (at: string, radius: string, alpha: number) =>
-      "radial-gradient(ellipse " +
-      radius +
-      " at " +
-      at +
-      ",rgba(203,244,255," +
-      Math.min(1, alpha * power).toFixed(3) +
-      "),transparent)";
-    const lit = {
-      ...base,
-      backgroundImage: [
-        glow(x1 + "0%", spread + "px 2.3px", 0.59 - 0.41 * y),
-        glow(x1 + "100%", spread + "px 2.1px", 0.13 + 0.43 * y),
-        glow(x2 + "100%", spread * 0.75 + "px 2px", 0.11 * (1 - y)),
-        glow(
-          x1 + (y * 100).toFixed(1) + "%",
-          spread * 1.22 + "px " + (large ? 94 : 32) + "px",
-          0.094 + 0.055 * burst,
-        ),
-        base.backgroundImage,
-      ].join(","),
-    };
-    fx.effect?.setKeyframes([lit, lit]);
-    if (Math.abs(tx - x) + Math.abs(ty - y) + Math.abs(level - target) + burst > 0.003) start();
-  }
-  const events: [string, (e: Pointer) => void][] = [
-    ["pointerenter", move],
-    ["pointermove", move],
-    ["pointerdown", press],
-    ["pointerleave", leave],
-    ["pointercancel", leave],
-    ["focusin", focus],
-    ["focusout", blur],
-  ];
-  for (const [type, run] of events) node.addEventListener(type, run);
-  motion.addEventListener("change", start);
-  if (active) start();
-  return () => {
-    motion.removeEventListener("change", start);
-    if (raf) w.cancelAnimationFrame(raf);
-    for (const [type, run] of events) node.removeEventListener(type, run);
-  };
-}
-
-type Maps = { bend: string; mist: string; edge: string };
-type Doc = NonNullable<Browser["document"]>;
-const svgNS = "http://www.w3.org/2000/svg";
-
-function mapsFor(doc: Doc, w: number, h: number, r: number) {
-  const tile = doc.createElement("canvas");
-  tile.width = w;
-  tile.height = h;
-  const ctx = tile.getContext("2d");
-  if (!ctx) return;
-  const bend = ctx.createImageData(w, h),
-    edge = ctx.createImageData(w, h),
-    mist = ctx.createImageData(w, h);
-  profile(w, h, r, bend.data, edge.data, mist.data);
-  const png = (p: Pixels) => {
-    ctx.putImageData(p, 0, 0);
-    return tile.toDataURL();
-  };
-  return { bend: png(bend), edge: png(edge), mist: png(mist) };
-}
-function filterLayer(doc: Doc, id: string, w: number, h: number, maps: Maps) {
-  const create = (tag: string, attrs: Record<string, string | number>) => {
-    const n = doc.createElementNS(svgNS, tag);
-    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
-    return n;
-  };
-  const root = create("svg", { width: 0, height: 0, "aria-hidden": "true", focusable: "false" });
-  Object.assign(root.style, { position: "absolute", top: "0", left: "0", pointerEvents: "none" });
-  const f = create("filter", {
-    id,
-    x: 0,
-    y: 0,
+function layer(node: LayerNode) {
+  node.setAttribute("aria-hidden", "true");
+  Object.assign(node.style, {
+    position: "absolute",
+    inset: "0",
     width: "100%",
     height: "100%",
-    "color-interpolation-filters": "sRGB",
+    objectFit: "cover",
+    objectPosition: "right center",
+    pointerEvents: "none",
+    userSelect: "none",
+    zIndex: "-1",
   });
-  root.appendChild(f);
-  const add = (tag: string, a: Record<string, string | number>) => f.appendChild(create(tag, a));
-  const layer = (href: string, result: string) =>
-    add("feImage", { x: 0, y: 0, width: w, height: h, preserveAspectRatio: "none", href, result });
-  const blur = (result: string, stdDeviation: number) =>
-    add("feGaussianBlur", { in: "SourceGraphic", stdDeviation, edgeMode: "duplicate", result });
-  const refract = (input: string, result: string) =>
-    add("feDisplacementMap", {
-      in: input,
-      in2: "map",
-      scale: 66,
-      xChannelSelector: "R",
-      yChannelSelector: "G",
-      result,
-    });
-  blur("fine", 1.15);
-  blur("diffuse", 6.25);
-  layer(maps.bend, "map");
-  refract("fine", "rim");
-  refract("diffuse", "core");
-  layer(maps.mist, "coverage");
-  add("feComposite", { in: "core", in2: "coverage", operator: "in", result: "soft" });
-  add("feComposite", { in: "soft", in2: "rim", operator: "over", result: "refracted" });
-  add("feColorMatrix", { in: "refracted", type: "saturate", values: 1.14 });
-  doc.body.appendChild(root);
-  return root;
 }
 
-// Menus overlay readable text, so they get an additional backing below the same rim.
-function surface(
-  w: Browser,
-  doc: Doc,
-  g: Group,
-  node: NodeBox,
-  radius: number,
-  overlay: boolean,
-  cache: Map<string, Maps>,
-) {
-  let key = "",
-    timer: ReturnType<typeof setTimeout> | undefined,
-    cleanup: Action | undefined;
-  function size() {
-    const width = node.clientWidth,
-      height = node.clientHeight;
-    const r = Math.min(radius, width / 2, height / 2);
-    const k = width + "-" + height + "-" + r;
-    if (k === key || r < 2) return;
-    key = k;
-    const id = "t3-glass-" + ++g.serial;
-    let filter: LayerNode | undefined,
-      edge = "";
-    if (width * height <= 390000 && w.CSS?.supports("backdrop-filter", "url(#" + id + ")")) {
-      try {
-        let maps = cache.get(k);
-        if (!maps) {
-          maps = mapsFor(doc, width, height, r);
-          if (maps) {
-            if (cache.size >= 14) cache.delete(cache.keys().next().value!);
-            cache.set(k, maps);
-          }
-        }
-        if (maps) {
-          filter = filterLayer(doc, id, width, height, maps);
-          edge = "url(" + maps.edge + "),";
-        }
-      } catch {
-        /* A browser without canvas filtering gets a standard frosted surface. */
-      }
+// The same scene as the animated wallpaper, rendered only while visible.
+// Keep the canvas in illustration coordinates so the bulbs stay on the tree at any scale.
+function snowfall(w: Browser, root: NodeBox, light: boolean): Action {
+  const doc = w.document!;
+  const canvas = doc.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return () => {};
+  layer(canvas);
+  canvas.width = 1672;
+  canvas.height = 941;
+  canvas.setAttribute("data-t3-snow", "true");
+  root.appendChild(canvas);
+  const lamps = [
+    [1602, 423],
+    [1619, 436],
+    [1667, 439],
+    [1664, 489],
+    [1638, 508],
+    [1617, 522],
+    [1596, 532],
+    [1571, 542],
+    [1552, 555],
+    [1567, 565],
+    [1590, 577],
+    [1617, 590],
+    [1647, 595],
+    [1669, 598],
+    [1519, 665],
+    [1548, 676],
+    [1570, 693],
+    [1596, 707],
+    [1621, 720],
+    [1658, 739],
+    [1502, 726],
+    [1515, 770],
+  ];
+  const flakes = Array.from({ length: 212 }, (_, i) => {
+    const depth = Math.random() ** 2;
+    return {
+      x: i % 5 ? Math.random() * 1752 - 40 : 1370 + Math.random() * 335,
+      y: Math.random() * 960,
+      speed: 31 + depth * 115,
+      size: 0.65 + depth * 1.8,
+      alpha: (0.31 + 0.54 * depth) * (light ? 0.65 : 1),
+    };
+  });
+  let raf: number | undefined,
+    prior = 0;
+  const dot = (x: number, y: number, r: number, opacity: number) => {
+    ctx.globalAlpha = opacity;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  const tick = (ms: number) => {
+    raf = w.requestAnimationFrame(tick);
+    if (ms - prior < 40) return;
+    const dt = Math.min(80, ms - prior) / 1000;
+    prior = ms;
+    const t = ms / 1000;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = light ? "#7193aa" : "#e7f6ff";
+    for (const f of flakes) {
+      f.y = (f.y + f.speed * dt) % 960;
+      const x = f.x + 12 * Math.sin(t * 1.3 + f.x + f.y * 0.009) - 0.04 * f.y;
+      dot(x, f.y - 10, f.size, f.alpha * (x > 1340 ? 1 : 0.62));
     }
-    const lift = Math.min(11, height * 0.084);
-    const frame = {
-      borderColor: "transparent",
-      borderRadius: r + "px",
-      backgroundOrigin: "border-box",
-      backgroundSize: "100% 100%",
-      backgroundRepeat: "no-repeat",
-      backgroundImage:
-        edge +
-        "linear-gradient(137deg,rgba(255,255,255,.037),transparent 34%,rgba(255,255,255,.01) 67%,rgba(255,255,255,.019))",
-      backgroundColor: overlay ? "rgba(29,39,55,.71)" : "rgba(245,249,255,.064)",
-      backdropFilter: filter ? "url(#" + id + ")" : "blur(12px) saturate(114%)",
-      boxShadow:
-        "0 " +
-        lift +
-        "px " +
-        lift * 2.7 +
-        "px rgba(10,19,35," +
-        (overlay ? ".24" : ".117") +
-        "),0 1px 3px rgba(4,14,33,.075),inset 0 0 11px rgba(240,250,255,.025)",
-    };
-    cleanup?.();
-    const effect = node.animate([frame, frame], still);
-    const stop = g.light ? shine(w, node, frame, effect, width > 380) : undefined;
-    cleanup = () => {
-      stop?.();
-      effect.cancel();
-      filter?.remove();
-    };
-  }
-  size();
-  const observer =
-    w.ResizeObserver &&
-    new w.ResizeObserver(() => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(size, 95);
+    ctx.fillStyle = "#ffed9b";
+    lamps.forEach(([x, y], i) => {
+      const a = (0.5 + 0.5 * Math.cos(2.1 * t - i * 0.78)) ** 4;
+      dot(x, y, 10, a * 0.18);
+      dot(x, y, 5, a * 0.58);
     });
-  observer?.observe(node);
-  node.setAttribute("data-t3-glass", overlay ? "menu" : "surface");
+    const a = (0.5 + 0.5 * Math.sin(t * 2.1)) ** 3;
+    for (let r = 4; r <= 44; r += 4) dot(1622, 363, r, 0.08 * a);
+  };
+  function visibility() {
+    if (raf !== undefined) w.cancelAnimationFrame(raf);
+    raf = doc.hidden ? undefined : w.requestAnimationFrame(tick);
+  }
+  doc.addEventListener("visibilitychange", visibility);
+  visibility();
   return () => {
-    observer?.disconnect();
-    if (timer) clearTimeout(timer);
-    cleanup?.();
-    node.removeAttribute("data-t3-glass");
+    doc.removeEventListener("visibilitychange", visibility);
+    if (raf !== undefined) w.cancelAnimationFrame(raf);
+    canvas.remove();
   };
 }
-
-// Only decorate known UI surfaces. Never inspect message contents or intercept input.
-// All host effects are cancellable and leave React's own styles intact.
-const portals = [
-  "[data-testid=t3-context-menu]",
-  "[data-testid=t3-display-menu]",
-  "[data-testid=workspace-header-menu]",
-  "[data-testid=workspace-split-pane-menu-content]",
-  '[data-testid$="-backdrop"] + div > [data-testid^="workspace-tab-context-"]',
-  "[data-testid=combobox-desktop-container]",
-  "[data-testid=command-center-panel]",
-  "[role=dialog]:has([data-testid=t3-icon-search])",
-  "[role=dialog]:has([data-testid=t3-switch-search])",
-  "[role=button] + div > div[id]:has([role=menuitem])",
-].join(",");
+function background(
+  w: Browser,
+  root: NodeBox,
+  scheme: Scheme,
+  layout: Layout,
+  custom: string,
+  reduce: boolean
+): Action {
+  const { wallpaper: kind } = layout;
+  if (kind === "solid") return () => {};
+  const doc = w.document!;
+  const light = scheme === "light",
+    moving = layout.motion && !reduce;
+  const container = doc.createElement("div"),
+    image = doc.createElement("img"),
+    shade = doc.createElement("div");
+  layer(container);
+  layer(image);
+  layer(shade);
+  container.setAttribute("data-t3-wallpaper", kind);
+  container.style.overflow = "hidden";
+  const customImage = kind === "custom";
+  const tint = light ? "249,250,248" : "15,24,32";
+  // Keep the writing area quiet. A local picture may have bright detail anywhere.
+  const base = light ? 0.9 : customImage ? 0.85 : kind === "snow" ? 0.29 : 0.4;
+  const edge = customImage ? (light ? 0.79 : 0.75) : light ? 0.26 : 0.05;
+  const tone = (opacity: number) => "rgba(" + tint + "," + opacity + ")";
+  // Keep title controls and narrow reading columns above the most detailed edge.
+  shade.style.backgroundImage = [
+    "linear-gradient(to bottom," + tone(light ? 0.78 : 0.5) + ",transparent 16%)",
+    "linear-gradient(to top," + tone(light ? 0.33 : 0.45) + ",transparent 12%)",
+    "linear-gradient(to right," +
+      tone(base) +
+      " max(70%, min(86%, 50% + 400px))," +
+      tone(edge) +
+      " 96%)",
+  ].join(",");
+  image.alt = "";
+  image.setAttribute("draggable", "false");
+  image.src = customImage ? custom : wallpapers[kind];
+  if (customImage) image.style.objectPosition = "center";
+  if (kind === "mist") {
+    image.style.width = "105%";
+    image.style.objectPosition = "center";
+  }
+  root.appendChild(container);
+  if (customImage && !moving) {
+    void image
+      .decode()
+      .then(() => {
+        if (!container.isConnected) return;
+        const still = doc.createElement("canvas");
+        layer(still);
+        still.style.objectPosition = "center";
+        still.width = image.naturalWidth;
+        still.height = image.naturalHeight;
+        const ctx = still.getContext("2d");
+        if (!ctx) return;
+        ctx.drawImage(image, 0, 0);
+        container.appendChild(still);
+        container.appendChild(shade);
+      })
+      .catch(() => {});
+  } else container.appendChild(image);
+  container.appendChild(shade);
+  const stop = kind === "snow" && moving ? snowfall(w, container, light) : undefined;
+  return () => {
+    stop?.();
+    container.remove();
+  };
+}
 const paths = [
   "plugin-sidebar-view",
   "agent-list-panel",
@@ -518,218 +394,161 @@ const paths = [
 ]
   .map((k) => "[data-testid=" + k + "]")
   .join(",");
-const controls: [string, number][] = [
-  ["[data-testid=message-input-root] > :first-child > :first-child > :first-child", 34],
-  ["[data-testid^=workspace-tab-agent_][aria-selected=true]", 16],
-  ["[data-testid^=t3-tab-][aria-selected=true]", 14],
-  ["[data-testid=plugin-sidebar-view] [aria-current=page] > :first-child", 12],
-  ["[data-testid=user-message] > :first-child > :first-child", 21],
-];
-function mount(w: Browser, g: Group): Layer | undefined {
-  const doc = w.document;
-  if (!doc?.body || !w.matchMedia || !w.MutationObserver || !doc.body.animate) return;
+
+function rgb(hex: string) {
+  return (
+    "rgb(" +
+    hex
+      .slice(1)
+      .match(/../g)!
+      .map((p) => parseInt(p, 16))
+      .join(", ") +
+    ")"
+  );
+}
+
+// Style only the shell that encloses known plugin/workspace surfaces. Popovers,
+// editors, permission prompts, focus rings and the terminal keep opaque host colors.
+function mount(w: Browser, scheme: Scheme, layout: Layout, custom: string): Action {
+  const doc = w.document!;
+  const p = palettes[scheme],
+    light = scheme === "light",
+    flat = layout.borderless;
+  const hasImage = layout.wallpaper !== "solid";
   const access = w.matchMedia("(forced-colors: active), (prefers-reduced-transparency: reduce)");
-  const cache = new Map<string, Maps>();
-  const current = new Map<NodeBox, Material>();
+  const reduced = w.matchMedia("(prefers-reduced-motion: reduce)");
+  const shellColors = new Set([p.background, p.raised, p.sidebar, "#f2f2f2"].map(rgb));
+  const current = new Map<NodeBox, { key: string; cancel: Action }>();
   let shell: NodeBox | null = null,
-    wall: ImageNode | undefined;
-  let raf: number | undefined;
+    stopImage: Action | undefined,
+    raf: number | undefined;
   function clear() {
-    for (const m of current.values()) m.stop();
+    for (const v of current.values()) v.cancel();
     current.clear();
-    wall?.remove();
-    wall = undefined;
-    cache.clear();
+    stopImage?.();
+    stopImage = undefined;
+    shell?.removeAttribute("data-t3-layout");
+    shell = null;
   }
   const draw = () => {
     raf = undefined;
     const root = doc.querySelector("[data-testid=wide-shell]");
-    if (root !== shell || access.matches) {
-      clear();
-      shell = root;
-    }
+    if (root !== shell || access.matches) clear();
     if (!root || access.matches) return;
-    if (!wall && g.mode !== "stone") {
-      wall = doc.createElement("img");
-      wall.setAttribute("aria-hidden", "true");
-      wall.setAttribute("draggable", "false");
-      wall.setAttribute("data-t3-wallpaper", g.mode);
-      wall.alt = "";
-      Object.assign(wall.style, {
-        position: "absolute",
-        inset: "0",
-        width: "100%",
-        height: "100%",
-        objectFit: "cover",
-        pointerEvents: "none",
-        userSelect: "none",
-        zIndex: "-1",
-        opacity: "0.40",
-      });
-      wall.src = g.mode === "custom" ? g.custom : wallpapers[g.mode];
-      root.appendChild(wall);
-      // Limit peaks on the wallpaper layer only, keeping light type legible.
-      const img = wall;
-      void img
-        .decode()
-        .then(() => {
-          if (!img.isConnected) return;
-          const tile = doc.createElement("canvas");
-          tile.width = 48;
-          tile.height = 32;
-          const ctx = tile.getContext("2d");
-          if (!ctx) return;
-          ctx.drawImage(img, 0, 0, 48, 32);
-          const data = ctx.getImageData(0, 0, 48, 32).data,
-            values: number[] = [];
-          for (let i = 0; i < data.length; i += 4)
-            values.push(
-              ((0.213 * data[i] + 0.715 * data[i + 1] + 0.072 * data[i + 2]) * data[i + 3]) / 255,
-            );
-          values.sort((a, b) => a - b);
-          img.style.opacity = String(
-            Math.min(0.97, 60 / Math.max(1, values[Math.floor(values.length * 0.62)] - 50)),
-          );
-        })
-        .catch(() => {
-          img.style.opacity = "0.25";
-        });
+    if (!shell) {
+      shell = root;
+      root.setAttribute("data-t3-layout", flat ? "borderless" : "classic");
+      stopImage = background(w, root, scheme, layout, custom, reduced.matches);
     }
-    const next = new Map<NodeBox, { key: string; start: () => Action }>();
-    const coat = (n: NodeBox, frame: Frame) => {
-      next.set(n, {
-        key: JSON.stringify(frame),
-        start: () => {
-          const fx = n.animate([frame, frame], still);
-          return () => fx.cancel();
-        },
-      });
-    };
+    const next = new Map<NodeBox, Frame>();
     const cover = (selector: string, frame: Frame) => {
-      for (const n of Array.from(root.querySelectorAll(selector))) coat(n, frame);
+      for (const n of Array.from(root.querySelectorAll(selector))) {
+        next.set(n, { ...next.get(n), ...frame });
+      }
     };
+    const clearFill = { backgroundColor: "transparent" };
+    const noBorder = { borderColor: "transparent" };
+    const tint = light ? "rgba(251,252,251,.90)" : "rgba(22,40,53,.92)";
+    const marker = light ? "rgba(25,77,69,.13)" : "rgba(214,237,243,.15)";
     const seen = new Set<NodeBox>();
     for (const anchor of Array.from(root.querySelectorAll(paths))) {
       for (let n: NodeBox | null = anchor; n && n !== root && !seen.has(n); n = n.parentElement) {
         seen.add(n);
-        if (
-          current.get(n)?.key === "transparent-shell" ||
-          ["rgb(48, 51, 58)", "rgb(242, 242, 242)", "rgb(53, 59, 70)"].includes(
-            w.getComputedStyle(n).backgroundColor,
-          )
-        ) {
-          coat(n, { backgroundColor: "transparent" });
-          next.get(n)!.key = "transparent-shell";
-        }
+        if (current.has(n) || shellColors.has(w.getComputedStyle(n).backgroundColor))
+          next.set(n, clearFill);
       }
     }
-    const plain = { borderColor: "transparent" };
-    cover("[data-testid^=workspace-tab-agent_]", { borderRadius: "12px" });
+    if (flat) {
+      cover(
+        "[data-testid=agent-list-panel] > div > div > div:has([data-testid=plugin-sidebar-view]),[data-testid=workspace-tabs-row],[data-testid=composer-dock-header] > div > div > div:has([data-testid=workspace-header-title])",
+        { ...clearFill, ...noBorder }
+      );
+      cover(
+        "[data-testid=composer-dock-header] [role=toolbar] > div > [role=button], [data-testid=composer-dock-header] div:has(> [data-testid=workspace-open-in-editor-primary])",
+        noBorder
+      );
+    } else {
+      cover(
+        "[data-testid=agent-list-panel] > div > div > div:has([data-testid=plugin-sidebar-view])",
+        { backgroundColor: light ? "rgba(216,229,226,.38)" : "rgba(23,28,33,.30)" }
+      );
+    }
+    cover("[data-testid=plugin-sidebar-view] div:has(> [data-testid=t3-host])", clearFill);
+    cover("[data-testid=t3-host]", {
+      ...(flat ? noBorder : {}),
+      backgroundColor: light ? "rgba(25,77,69,.045)" : "rgba(217,235,248,.05)",
+    });
+    cover("[data-testid=plugin-sidebar-view] [role=tablist]", {
+      backgroundColor: light ? "rgba(30,55,52,.065)" : "rgba(1,13,22,.16)",
+    });
+    cover(
+      "[data-testid^=workspace-tab-agent_][aria-selected=true],[data-testid=plugin-sidebar-view] [aria-current=page]>:first-child",
+      { ...noBorder, backgroundColor: marker, borderRadius: "9px" }
+    );
+    cover("[data-testid^=t3-tab-][aria-selected=true]", {
+      backgroundColor: light ? "rgba(255,255,255,.85)" : marker,
+    });
+    cover(
+      "[data-testid^=workspace-tab-agent_] + :has(> [data-testid^=workspace-agent-close-]) > :first-child:not(button)",
+      { opacity: "0" }
+    );
     cover(
       "[data-testid^=workspace-tab-agent_]:has(+ * > [data-testid^=workspace-agent-close-]) > :first-child",
       {
         maskImage:
-          "linear-gradient(to right,black calc(100% - 27px),transparent calc(100% - 12px))",
-      },
+          "linear-gradient(to right,black calc(100% - 23px),transparent calc(100% - 10px))",
+      }
     );
-    cover(
-      "[data-testid^=workspace-tab-agent_] + :has(> [data-testid^=workspace-agent-close-]) > :first-child:not(button)",
-      { opacity: "0" },
-    );
-
-    cover(
-      "[data-testid=composer-dock-header] [role=toolbar] > div > [role=button], [data-testid=composer-dock-header] div:has(> [data-testid=workspace-open-in-editor-primary])",
-      plain,
-    );
-    cover("[data-testid=plugin-sidebar-view] div:has(> [data-testid=t3-host])", {
-      backgroundColor: "transparent",
+    cover("[data-testid=message-input-root] > :first-child > :first-child > :first-child", {
+      backgroundColor: hasImage ? tint : light ? p.control : p.raised,
+      ...(flat ? noBorder : {}),
+      borderRadius: "18px",
     });
-    cover(
-      "[data-testid=plugin-sidebar-view] div:has([data-testid=t3-host]):not(:has(> [data-testid=t3-host])),[data-testid=plugin-sidebar-view]",
-      { scrollbarColor: "rgba(215,230,247,.22) transparent" },
-    );
-    cover("[data-testid=plugin-chat-footer-items] [style*='background-color: rgb(53, 59, 70)']", {
-      backgroundColor: "rgba(27,39,56,.32)",
-    });
-    cover("[data-testid=message-input-root] [style*='opacity: 0.5']", { opacity: ".9" });
-    cover(
-      "[data-testid=agent-list-panel] > div > div > div:has([data-testid=plugin-sidebar-view])",
-      { borderRightColor: "transparent", backgroundColor: "transparent" },
-    );
-    cover(
-      "[data-testid=composer-dock-header] > div > div > div:has([data-testid=workspace-header-title])",
-      { borderBottomColor: "transparent", backgroundColor: "transparent" },
-    );
-    cover("[data-testid=workspace-tabs-row]", { ...plain, backgroundColor: "transparent" });
-    cover("[data-testid=t3-host]", {
-      ...plain,
-      backgroundColor: "rgba(22,36,55,.33)",
-      backdropFilter: "blur(14px)",
-    });
-    cover("[data-testid=plugin-sidebar-view] [role=tablist]", {
-      backgroundColor: "rgba(12,20,36,.16)",
-      borderRadius: "15px",
+    cover("[data-testid=message-input-root] [style*='opacity: 0.5']", { opacity: ".93" });
+    cover("[data-testid=user-message] > :first-child > :first-child", {
+      backgroundColor: light ? "rgba(34,83,69,.09)" : "rgba(208,228,244,.10)",
+      borderRadius: "16px 6px 16px 16px",
     });
     cover("[data-testid=assistant-message] table", {
-      ...plain,
-      backgroundColor: "rgba(17,27,46,.16)",
-      borderRadius: "12px",
+      ...(flat ? noBorder : {}),
+      backgroundColor: light ? "rgba(247,251,249,.44)" : "rgba(6,15,22,.19)",
     });
     cover("[data-testid=assistant-message] table :is(th,td,tr)", {
-      ...plain,
-      backgroundColor: "transparent",
+      ...(flat ? noBorder : {}),
+      ...clearFill,
     });
     cover("[data-testid=assistant-message] table :is(th,tr:nth-child(even))", {
-      ...plain,
-      backgroundColor: "rgba(222,237,255,.068)",
+      backgroundColor: light ? "rgba(34,70,56,.055)" : "rgba(219,233,245,.06)",
     });
-    const lensKey = (radius: number, overlay: boolean) => (overlay ? "menu-" : "surface-") + radius;
-    const lens = (n: NodeBox, r: number, overlay = false) => {
-      next.set(n, {
-        key: lensKey(r, overlay),
-        start: () => surface(w, doc, g, n, r, overlay, cache),
-      });
-    };
-    for (const [selector, r] of controls) {
-      const candidates = Array.from(root.querySelectorAll(selector));
-      for (const n of candidates.slice(-5)) lens(n, r);
-    }
-    for (const n of Array.from(doc.body.querySelectorAll(portals))) lens(n, 17, true);
-    const groups = new Set<NodeBox>();
-    for (const row of Array.from(
-      root.querySelectorAll(
-        "[data-testid=settings-detail-scroll-body] :is([data-testid^=glass-],[data-testid^=t3-setting-],[data-testid=t3-clear-read])",
-      ),
-    )) {
-      const card = row.parentElement?.parentElement;
-      if (
-        card &&
-        (current.get(card)?.key === lensKey(17, false) ||
-          w.getComputedStyle(card).backgroundColor === "rgb(53, 59, 70)")
-      )
-        groups.add(card);
-    }
-    for (const card of groups) lens(card, 17);
-    for (const [n, m] of current) {
-      if (next.get(n)?.key !== m.key) {
-        m.stop();
+    cover(
+      "[data-testid=plugin-chat-footer-items] [style*='background-color: " + rgb(p.raised) + "']",
+      { backgroundColor: light ? "rgba(255,255,255,.37)" : "rgba(9,18,25,.25)" }
+    );
+    for (const [n, m] of current)
+      if (!next.has(n)) {
+        m.cancel();
         current.delete(n);
       }
+    for (const [n, frame] of next) {
+      const k = JSON.stringify(frame),
+        prev = current.get(n);
+      if (prev?.key === k) continue;
+      prev?.cancel();
+      const fx = n.animate([frame, frame], { duration: 1, fill: "both" });
+      current.set(n, { key: k, cancel: () => fx.cancel() });
     }
-    for (const [n, m] of next) if (!current.has(n)) current.set(n, { key: m.key, stop: m.start() });
   };
   const refresh = () => {
     if (raf === undefined) raf = w.requestAnimationFrame(draw);
   };
-  // Ignore text streaming, icon repaints, and our own SVG filter definitions.
   const observer = new w.MutationObserver((changes) => {
     if (
       Array.from(changes).some(
-        (change) =>
-          change.type === "attributes" ||
-          [...Array.from(change.addedNodes), ...Array.from(change.removedNodes)].some(
-            (n) => n.nodeType === 1 && n.namespaceURI !== svgNS,
-          ),
+        (c) =>
+          c.type === "attributes" ||
+          [...Array.from(c.addedNodes), ...Array.from(c.removedNodes)].some(
+            (n) => n.nodeType === 1 && n.namespaceURI !== "http://www.w3.org/2000/svg"
+          )
       )
     )
       refresh();
@@ -740,47 +559,53 @@ function mount(w: Browser, g: Group): Layer | undefined {
     attributeFilter: ["aria-current", "aria-selected"],
     subtree: true,
   });
-  w.addEventListener("resize", refresh);
+  function motionChanged() {
+    clear();
+    refresh();
+  }
   access.addEventListener("change", refresh);
-  refresh();
-  return {
-    refresh,
-    dispose() {
-      observer.disconnect();
-      access.removeEventListener("change", refresh);
-      w.removeEventListener("resize", refresh);
-      if (raf !== undefined) w.cancelAnimationFrame(raf);
-      clear();
-    },
+  reduced.addEventListener("change", motionChanged);
+  draw();
+  return () => {
+    observer.disconnect();
+    if (raf !== undefined) w.cancelAnimationFrame(raf);
+    access.removeEventListener("change", refresh);
+    reduced.removeEventListener("change", motionChanged);
+    clear();
   };
 }
 
-function reload(w: Browser, g: Group) {
-  g.active?.dispose();
-  g.active = g.count ? mount(w, g) : undefined;
-  for (const listener of g.listeners) listener();
+// Multiple connected hosts may mount the same plugin. Use one layer per window.
+function sync(w: Browser, g: Group) {
+  const scheme = Array.from(g.owners.values()).at(-1);
+  const layout = scheme && g.values[scheme];
+  if (g.mounted?.scheme === scheme && g.mounted?.layout === layout) return;
+  g.mounted?.stop();
+  g.mounted = undefined;
+  if (!scheme || !layout || (!layout.borderless && layout.wallpaper === "solid")) return;
+  g.mounted = { scheme, layout, stop: mount(w, scheme, layout, g.custom) };
 }
-export function useGlass(enabled: boolean, compact: boolean) {
+
+export function useBackdrop(scheme: Scheme | undefined, compact: boolean) {
   useLayoutEffect(() => {
-    if (Platform.OS !== "web" || !enabled || compact) return;
+    if (Platform.OS !== "web" || compact || !scheme) return;
     const w = globalThis as unknown as Browser;
-    if (!w.document?.body) return;
-    const g = groupFor(w);
-    g.count++;
-    if (!g.active) g.active = mount(w, g);
-    g.active?.refresh();
+    if (!w.document?.body?.animate || !w.matchMedia || !w.MutationObserver) return;
+    const g = groupFor(w),
+      owner = {};
+    g.owners.set(owner, scheme);
+    sync(w, g);
     return () => {
-      if (--g.count === 0) {
-        g.active?.dispose();
-        g.active = undefined;
-      } else g.active?.refresh();
+      g.owners.delete(owner);
+      sync(w, g);
     };
-  }, [enabled, compact]);
+  }, [scheme, compact]);
 }
-export function useWallpaperPrefs() {
+
+export function useWallpaperPrefs(scheme: Scheme | undefined) {
   const w = Platform.OS === "web" ? (globalThis as unknown as Browser) : undefined;
   const g = w ? groupFor(w) : undefined;
-  const snap = () => (g ? g.mode + g.light + Boolean(g.custom) : "");
+  const snapshot = () => g?.values;
   useSyncExternalStore(
     (notify) => {
       g?.listeners.add(notify);
@@ -788,33 +613,45 @@ export function useWallpaperPrefs() {
         g?.listeners.delete(notify);
       };
     },
-    snap,
-    snap,
+    snapshot,
+    snapshot
   );
-  if (!w || !g || !w.document) return null;
+  if (!w?.document || !g || !scheme) return null;
   const doc = w.document;
-  return {
-    custom: Boolean(g.custom),
-    mode: g.mode,
-    light: g.light,
-    motion(on: boolean) {
-      w.localStorage.setItem(lightKey, on ? "on" : "off");
-      g.light = on;
-      reload(w, g);
-    },
-    change(mode: Mode) {
-      w.localStorage.setItem(modeKey, mode);
-      g.mode = mode;
-      reload(w, g);
-    },
-    reset() {
-      w.localStorage.removeItem(photoKey);
-      g.custom = "";
-      if (g.mode === "custom") {
-        g.mode = "stone";
-        w.localStorage.setItem(modeKey, "stone");
+  const id = scheme;
+  const update = (values: Appearance, photo?: string) => {
+    const config = JSON.stringify(values);
+    if (photo !== undefined) {
+      if (photo) w.localStorage.setItem(photoKey, photo);
+      else w.localStorage.removeItem(photoKey);
+    }
+    try {
+      w.localStorage.setItem(layoutKey, config);
+    } catch (e) {
+      if (photo !== undefined) {
+        if (g.custom) w.localStorage.setItem(photoKey, g.custom);
+        else w.localStorage.removeItem(photoKey);
       }
-      reload(w, g);
+      throw e;
+    }
+    if (photo !== undefined) g.custom = photo;
+    g.values = values;
+    sync(w, g);
+    for (const l of g.listeners) l();
+  };
+  const change = (patch: Partial<Layout>, photo?: string) => {
+    const next = { ...g.values[id], ...patch };
+    if (next.wallpaper === "custom" && !photo && !g.custom) throw new Error("No saved image");
+    g.pending++;
+    update({ ...g.values, [id]: next }, photo);
+  };
+  return {
+    ...g.values[id],
+    custom: !!g.custom,
+    change: (patch: Partial<Layout>) => change(patch),
+    reset() {
+      g.pending++;
+      update(forgetPhoto(g.values), "");
     },
     choose(error: Action) {
       const picker = doc.createElement("input");
@@ -828,25 +665,29 @@ export function useWallpaperPrefs() {
           file.size > 2 * 1024 * 1024
         )
           return error();
+        const request = ++g.pending;
+        const failed = () => {
+          if (request === g.pending) error();
+        };
         const reader = new w.FileReader();
-        reader.onerror = error;
+        reader.onerror = failed;
         reader.onload = () => {
           const url = reader.result;
-          if (typeof url !== "string" || !/^data:image\/(?:jpeg|webp|png);base64,/.test(url))
-            return error();
+          if (typeof url !== "string" || !imageType.test(url)) return failed();
           const test = new w.Image();
           test.src = url;
           void test
             .decode()
             .then(() => {
-              if (test.naturalWidth * test.naturalHeight > 16000000) return error();
-              w.localStorage.setItem(photoKey, url);
-              g.custom = url;
-              w.localStorage.setItem(modeKey, "custom");
-              g.mode = "custom";
-              reload(w, g);
+              if (request !== g.pending) return;
+              if (test.naturalWidth * test.naturalHeight > 16000000) return failed();
+              try {
+                change({ wallpaper: "custom" }, url);
+              } catch {
+                error();
+              }
             })
-            .catch(error);
+            .catch(failed);
         };
         reader.readAsDataURL(file);
       };

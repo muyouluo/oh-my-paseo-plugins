@@ -1,7 +1,7 @@
 import "./verify-scroll.mjs";
 import "./verify-archive.mjs";
 import "./verify-colors.mjs";
-import "./verify-glass.mjs";
+import "./verify-appearance.mjs";
 import "./verify-review.mjs";
 import "./verify-switcher.mjs";
 import { choices, groupFor, groups, knownSymbol, suggestedSymbol, symbolNames } from "./themes/t3code/client/symbols.ts";
@@ -46,7 +46,7 @@ for (const entry of plugins) {
     fs.accessSync(new URL(entry.path + "/" + entry.preview, import.meta.url));
   }
   if (entry.path.startsWith("themes/")) {
-    const themeIds = entry.id === "t3code" ? ["dark", "graphite", "light", "glass"] : ["light", "dark"];
+    const themeIds = entry.id === "t3code" ? ["dark", "light"] : ["light", "dark"];
     assert.deepEqual(manifest.media, themeIds.map((id) => id + ".png"));
     for (const image of [...manifest.media, ...(manifest.translations?.["zh-CN"]?.media ?? [])]) {
       fs.accessSync(new URL(entry.path + "/" + image, import.meta.url));

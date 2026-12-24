@@ -1,3 +1,5 @@
+import { schemeFor } from "./palettes";
+import type { Layout, Wallpaper } from "./appearance";
 import { useWallpaperPrefs } from "./web";
 import { useRef, useState } from "react";
 import { defineSettings } from "@getpaseo/plugin";
@@ -10,7 +12,7 @@ import {
   SettingsAction,
   useToast,
 } from "@getpaseo/plugin/client/ui";
-import { Text, View } from "react-native";
+import { Text, View, Platform } from "react-native";
 import { z } from "zod";
 
 export const preferences = defineSettings({
@@ -59,7 +61,7 @@ export function useReadMarks(host: string, agent: string, turn: string) {
   const prefix = JSON.stringify([host, agent, turn]) + "/";
   const ids = state.status === "ready" ? state.values.files : [];
   const picked = new Set(
-    ids.filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length)),
+    ids.filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length))
   );
   async function toggle(file: string): Promise<boolean> {
     if (writing.current) return false;
@@ -115,11 +117,24 @@ interface Activation {
   selectView: (active: boolean) => Promise<void>;
 }
 
-export function Preferences({ theme, active, selectView }: PluginSurfaceProps & Activation) {
+export function Preferences({
+  theme,
+  layout,
+  active,
+  selectView,
+}: PluginSurfaceProps & Activation) {
   const [switching, setSwitching] = useState(false);
   const [confirmClear, setConfirmClear] = useState<string | null>(null);
   const toast = useToast();
-  const wall = useWallpaperPrefs();
+  const scheme = schemeFor(theme.colors);
+  const wall = useWallpaperPrefs(scheme);
+  function apply(patch: Partial<Layout>) {
+    try {
+      wall?.change(patch);
+    } catch {
+      toast.error("无法保存外观设置，请检查本机存储空间");
+    }
+  }
   const state = useSettings(preferences);
   const history = useSettings(progress);
   async function changeView(value: boolean) {
@@ -165,60 +180,56 @@ export function Preferences({ theme, active, selectView }: PluginSurfaceProps & 
     );
   return (
     <View style={{ gap: 6 }}>
-      {wall && (
-        <SettingsSection title="Glass · 桌面与网页">
+      {wall && !layout.compact && (
+        <SettingsSection title={scheme === "dark" ? "深色外观 · 本机" : "浅色外观 · 本机"}>
           <SettingsCard>
             <SettingsSwitch
-              label="光影动效"
-              hint="指针和输入焦点点亮边缘。跟随系统的减少动态效果设置。"
-              testID="glass-motion"
-              value={wall.light}
-              onValueChange={(v) => {
-                try {
-                  wall.motion(v);
-                } catch {
-                  toast.error("无法保存光影设置");
-                }
-              }}
+              testID="t3-borderless"
+              label="无边界"
+              hint="让侧栏、页签和对话共用背景，隐藏区域之间的分隔线。"
+              value={wall.borderless}
+              onValueChange={(borderless) => apply({ borderless })}
             />
-            <SettingsSelect<"dusk" | "aqua" | "snow" | "stone" | "custom">
+            <SettingsSelect<Wallpaper>
+              testID="t3-background"
               label="背景"
-              testID="glass-background"
+              hint="深色和浅色分别记忆。可在「设置 → 外观」切换 Dark 和 Light。"
+              value={wall.wallpaper}
               options={[
-                { value: "dusk", label: "暮蓝" },
-                { value: "aqua", label: "浅湾" },
-                { value: "snow", label: "圣诞" },
-                { value: "stone", label: "石墨灰" },
+                { value: "solid", label: "纯色" },
+                { value: "mist", label: "雾湖" },
+                { value: "snow", label: "圣诞初雪" },
                 ...(wall.custom ? [{ value: "custom" as const, label: "我的图片" }] : []),
               ]}
-              hint="在「设置 → 外观」选 T3 Code Glass。宽屏下生效，所有背景共用同一种玻璃。"
-              value={wall.mode}
-              onValueChange={(v) => {
-                try {
-                  wall.change(v);
-                } catch {
-                  toast.error("无法保存壁纸设置");
-                }
-              }}
+              onValueChange={(wallpaper) => apply({ wallpaper })}
             />
+            {(wall.wallpaper === "snow" || wall.wallpaper === "custom") && (
+              <SettingsSwitch
+                testID="t3-motion"
+                label="背景动效"
+                hint="飘雪和彩灯或本地动图。系统开启减少动态效果时自动暂停。"
+                value={wall.motion}
+                onValueChange={(motion) => apply({ motion })}
+              />
+            )}
             <SettingsAction
-              testID="glass-pick"
+              testID="t3-image"
               label="本地图片"
-              hint="仅存于本机，建议选深色图片。支持 2 MB、1600 万像素以内的 JPG、PNG、WebP。"
-              actionLabel="选择图片"
+              hint="深浅色共用一张自选图片。支持 JPG、PNG 和动态 WebP，最大 2 MB、1600 万像素。"
+              actionLabel={wall.custom ? "更换图片" : "选择图片"}
               onPress={() => {
-                const error = () => toast.error("图片不可用或无法保存，请换一张较小的图片");
                 try {
-                  wall.choose(error);
+                  wall.choose(() => toast.error("图片不可用或无法保存，请换一张较小的图片"));
                 } catch {
-                  error();
+                  toast.error("无法选择图片");
                 }
               }}
             />
             {wall.custom && (
               <SettingsAction
-                testID="glass-reset"
+                testID="t3-clear-image"
                 label="移除已保存的图片"
+                hint="使用这张图片的外观将恢复纯色。"
                 actionLabel="移除"
                 onPress={() => {
                   try {
@@ -240,8 +251,10 @@ export function Preferences({ theme, active, selectView }: PluginSurfaceProps & 
                 <SettingsSwitch
                   label="使用 T3 Code 侧栏"
                   hint={
-                    active
-                      ? "可在「外观」中单独选择深色或浅色主题。"
+                    Platform.OS === "web" && !scheme && !layout.compact
+                      ? "在「设置 → 外观」选 T3 Code Dark 或 Light，回到这里切换无边界和壁纸。"
+                      : active
+                      ? "深浅主题与侧栏可分别设置。"
                       : "开启后可使用下方功能。主题在「外观」中选择。"
                   }
                   testID="t3-setting-active"

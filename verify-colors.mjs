@@ -32,10 +32,8 @@ function legible(text, bg) {
 
 // Keep the canvas, sidebar and timeline fills in sync with the preview.
 for (const [id, canvas, sidebar, message, primary, hover, active] of [
-  ["dark", "#151515", "#292929", "#252525", "#91c9b5", "#333333", "#404040"],
-  ["graphite", "#191a1c", "#161719", "#2a2c30", "#80a0ca", "#212326", "#303338"],
-  ["glass", "#30333a", "#30333a", "#414b59", "#b2defa", "#393f4b", "#4a5668"],
-  ["light", "#fcfcfc", "#fafafa", "#ebebed", "#1b4ed8", "#fcfcfc", "#ffffff"],
+  ["dark", "#191a1b", "#222426", "#292c2e", "#98cdbb", "#2b2e30", "#3b4143"],
+  ["light", "#f9faf8", "#f1f3f1", "#edf0ee", "#206b58", "#e7ebe8", "#d7e3de"],
 ]) {
   const palette = themes[id];
   assert.deepEqual(
@@ -66,16 +64,18 @@ for (const [id, canvas, sidebar, message, primary, hover, active] of [
   assert.notEqual(ink.normal, ink.detail);
   legible(canvas, primary);
   legible(c.foreground, message);
-  if (id !== "light") {
-    assert.equal(luminance(sidebar) > luminance(canvas), id === "dark");
-    assert.equal(ink.outline, id === "dark" ? "#525252" : "transparent");
+  assert.equal(ink.outline, "transparent");
+  assert.equal(luminance(sidebar) > luminance(canvas), id === "dark");
+  for (const surface of [canvas, message, c.surface1, c.surface2, ink.field, ink.selectedTab]) {
+    legible(c.foregroundMuted, surface);
+    legible(primary, surface);
+  }
+  if (id === "dark") {
     const body = contrast(c.foreground, canvas);
     assert(body >= 9 && body <= 13, "keep dark text clear without the old 19:1 glare");
     assert(contrast(active, hover) >= 1.2, "selection must stand out from hover");
-    for (const surface of [canvas, message, c.surface1, c.surface2, ink.field, ink.selectedTab]) {
-      legible(c.foregroundMuted, surface);
-      legible(primary, surface);
-    }
+  } else {
+    assert(contrast(active, hover) >= 1.08, "Light selection must stand out from hover");
   }
   for (const base of [sidebar, hover, active]) {
     for (const text of [
