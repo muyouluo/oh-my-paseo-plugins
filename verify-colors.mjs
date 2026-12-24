@@ -20,16 +20,19 @@ function luminance(hex) {
     });
   return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
 }
-function legible(text, bg) {
+function contrast(text, bg) {
   const light = luminance(text) + 0.05;
   const dark = luminance(bg) + 0.05;
-  const ratio = Math.max(light / dark, dark / light);
+  return Math.max(light / dark, dark / light);
+}
+function legible(text, bg) {
+  const ratio = contrast(text, bg);
   assert(ratio >= 4.5, text + " over " + bg + " has contrast " + ratio.toFixed(2));
 }
 
-// Web and desktop override the shared palette's canvas and message surface.
+// Keep the canvas, sidebar and timeline fills in sync with the preview.
 for (const [id, canvas, sidebar, message, primary, hover, active] of [
-  ["dark", "#000000", "#000000", "#1e1e1e", "#346bf1", "#131313", "#1a1b1b"],
+  ["dark", "#191a1c", "#161719", "#2a2c30", "#80a0ca", "#212326", "#303338"],
   ["light", "#fcfcfc", "#fafafa", "#ebebed", "#1b4ed8", "#fcfcfc", "#ffffff"],
 ]) {
   const palette = themes[id];
@@ -54,12 +57,22 @@ for (const [id, canvas, sidebar, message, primary, hover, active] of [
     accent: primary,
   };
   const ink = sidebarColors(c);
+  assert.equal(ink.sidebar, sidebar);
   assert.equal(ink.active, active);
   assert.equal(ink.hover, hover);
   assert.notEqual(ink.work, ink.unread);
   assert.notEqual(ink.normal, ink.detail);
   legible(canvas, primary);
   legible(c.foreground, message);
+  if (id === "dark") {
+    const body = contrast(c.foreground, canvas);
+    assert(body >= 9 && body <= 13, "keep dark text clear without the old 19:1 glare");
+    assert(contrast(active, hover) >= 1.2, "selection must stand out from hover");
+    for (const surface of [canvas, message, c.surface1, c.surface2, ink.field, ink.selectedTab]) {
+      legible(c.foregroundMuted, surface);
+      legible(primary, surface);
+    }
+  }
   for (const base of [sidebar, hover, active]) {
     for (const text of [
       ink.text,
@@ -75,6 +88,7 @@ for (const [id, canvas, sidebar, message, primary, hover, active] of [
   }
   for (const surface of [canvas, c.surface1, c.surface2]) legible(accentInk(c), surface);
   const host = { ...c, accent: "#ff0000", statusSuccess: "#13579b" };
+  assert.equal(sidebarColors(host).sidebar, host.surface0);
   assert.equal(sidebarColors(host).work, host.accent);
   assert.equal(sidebarColors(host).unread, host.statusSuccess);
   assert.equal(accentInk(host), host.accent);

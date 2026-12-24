@@ -89,22 +89,33 @@ function RunningIndicator({ color }: { color: string }) {
   );
 }
 
-// The light palette selects a white row on an almost white sidebar. Paint
-// the outline over it so focus never changes text width or hit positions.
-function Outline({ color }: { color: string }) {
-  if (color === "transparent") return null;
+// Indent only the paint on child rows. Keep the full-width hit target,
+// the title and the archive shortcut in place when selection changes.
+function RowHighlight({
+  ink,
+  active,
+  hover,
+  inset = 0,
+}: {
+  ink: ReturnType<typeof sidebarColors>;
+  active: boolean;
+  hover: boolean;
+  inset?: number;
+}) {
+  if (!active && !hover) return null;
   return (
     <View
       pointerEvents="none"
       style={{
         position: "absolute",
-        left: 0,
+        left: inset,
         right: 0,
         top: 0,
         bottom: 0,
         borderRadius: 8,
-        borderColor: color,
-        borderWidth: 1,
+        backgroundColor: active ? ink.active : ink.hover,
+        borderColor: ink.outline,
+        borderWidth: active ? 1 : 0,
       }}
     />
   );
@@ -172,7 +183,7 @@ function HostRow({ item, view, fold }: Pick<Props, "view" | "fold"> & { item: Ho
     .filter(Boolean)
     .join(" · ");
   return (
-    <View style={{ height: section, paddingTop: 5, backgroundColor: c.surface0 }}>
+    <View style={{ height: section, paddingTop: 5, backgroundColor: ink.sidebar }}>
       <Pressable
         testID="t3-host"
         accessibilityRole="button"
@@ -428,7 +439,8 @@ function Conversation({
   const { colors: c, fontSize } = view.theme;
   const ink = sidebarColors(c);
   const task = item.workspace?.context !== undefined;
-  const merged = workspace && !task;
+  const merged = !!workspace && !task;
+  const inset = workspace ? 0 : 17;
   const sizes = measure(view);
   const height = task ? sizes.task : sizes.height;
   const compact = touch(view);
@@ -501,31 +513,15 @@ function Conversation({
             flex,
             {
               height,
-              paddingLeft: workspace ? 0 : 17,
+              paddingLeft: inset,
               // Keep titles stable when the archive shortcut appears.
               paddingRight: !merged && !compact && !blockedReason ? 30 : 10,
               borderRadius: 8,
-              backgroundColor: active ? ink.active : pressed || hover ? ink.hover : "transparent",
+              opacity: pressed ? 0.75 : 1,
             },
           ]}
         >
-          {active ? <Outline color={ink.outline} /> : null}
-          {!workspace && !active ? (
-            <View
-              pointerEvents="none"
-              style={{
-                position: "absolute",
-                left: compact ? 22 : 17,
-                width: 1,
-                height,
-                backgroundColor:
-                  view.active.workspace?.id === agent.workspaceId &&
-                  view.active.workspace.hostId === ref.hostId
-                    ? ink.work
-                    : c.border,
-              }}
-            />
-          ) : null}
+          <RowHighlight ink={ink} active={active} hover={hover} inset={inset} />
           <View style={[center, { width: compact ? 44 : 34 }]}>
             {icon ? (
               <Icon name={icon} size={14} color={color} />
@@ -689,23 +685,8 @@ function Workspace({
   return (
     <ActionRow view={view} target={target}>
       {(menu, hover) => (
-        <View
-          style={[
-            line,
-            flex,
-            {
-              height,
-              borderRadius: 8,
-              paddingRight: 10,
-              backgroundColor: current
-                ? ink.active
-                : hover || inWorkspace
-                  ? ink.hover
-                  : "transparent",
-            },
-          ]}
-        >
-          {current ? <Outline color={ink.outline} /> : null}
+        <View style={[line, flex, { height, paddingRight: 10 }]}>
+          <RowHighlight ink={ink} active={current} hover={hover} />
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ selected: current }}
@@ -732,7 +713,7 @@ function Workspace({
                 numberOfLines={1}
                 style={{
                   fontSize: fontSize?.base ?? 14,
-                  color: hasChildren ? ink.text : ink.normal,
+                  color: current || hasChildren ? ink.text : ink.normal,
                   fontWeight: "500",
                 }}
               >

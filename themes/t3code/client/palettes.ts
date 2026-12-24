@@ -1,7 +1,6 @@
 import type { PluginClientContext, PluginSidebarViewProps } from "@getpaseo/plugin/client";
 
-// T3 Code's web defaults override the shared canvas and message surface.
-// apps/web/src/{themePalette.ts,index.css}, packages/shared/src/themePalettes.ts
+// T3 Code Light follows the web defaults.
 const light = {
   background: "#fcfcfc",
   foreground: "#18181b",
@@ -18,21 +17,23 @@ const light = {
   foregroundExtraMuted: "#71717b",
   ring: "#1b4ed8",
 };
+// Keep long passages off pure black. The accent also serves as a fill
+// with the canvas color as its foreground in Paseo.
 const dark = {
-  background: "#000000",
-  foreground: "#f5f5f5",
-  raised: "#111111",
-  control: "#1a1b1b",
-  surface3: "#1e1e1e",
-  surface4: "#2e2e2e",
-  sidebar: "#000000",
-  sidebarHover: "#131313",
-  sidebarSelected: "#1a1b1b",
-  border: "#191919",
-  accent: "#346bf1",
-  mutedForeground: "#a3a3a3",
-  foregroundExtraMuted: "#8f8f8f",
-  ring: "#346bf1",
+  background: "#191a1c",
+  foreground: "#d0d1d4",
+  raised: "#202225",
+  control: "#27292c",
+  surface3: "#2a2c30",
+  surface4: "#383b40",
+  sidebar: "#161719",
+  sidebarHover: "#212326",
+  sidebarSelected: "#303338",
+  border: "#2c2e32",
+  accent: "#80a0ca",
+  mutedForeground: "#a3a6ac",
+  foregroundExtraMuted: "#999da5",
+  ring: "#80a0ca",
 };
 
 export default function register(client: PluginClientContext) {
@@ -68,31 +69,33 @@ function matches(c: Colors, palette: typeof light) {
   );
 }
 
-// The saturated action blue is for filled controls, never small text over gray.
+// Give small labels a little more contrast than solid controls.
 export function accentInk(c: Colors) {
-  return matches(c, dark) ? "#51a2ff" : c.accent;
+  return matches(c, dark) ? "#87a8d1" : c.accent;
 }
 
 export function sidebarColors(c: Colors) {
   if (matches(c, dark))
     return {
+      sidebar: dark.sidebar,
       hover: dark.sidebarHover,
       active: dark.sidebarSelected,
       outline: "transparent",
-      field: "#0a0a0a",
+      field: "#1d1f22",
       fieldBorder: dark.border,
-      selectedTab: dark.control,
-      text: "#f1f3f7",
-      normal: "#b5b6b9",
+      selectedTab: dark.sidebarSelected,
+      text: dark.foreground,
+      normal: "#aeb0b6",
       detail: dark.foregroundExtraMuted,
       work: accentInk(c),
-      unread: "#00d492",
-      approval: "#ffb900",
-      input: "#a3b3ff",
-      failure: "#ff6467",
+      unread: "#80b59e",
+      approval: "#cda977",
+      input: "#ac9ecd",
+      failure: "#d99090",
     };
   if (matches(c, light))
     return {
+      sidebar: light.sidebar,
       hover: light.sidebarHover,
       active: light.sidebarSelected,
       outline: light.border,
@@ -109,6 +112,7 @@ export function sidebarColors(c: Colors) {
       failure: "#c10007",
     };
   return {
+    sidebar: c.surface0,
     hover: c.surface1,
     active: c.surface2,
     outline: "transparent",
