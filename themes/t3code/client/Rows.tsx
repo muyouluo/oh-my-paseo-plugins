@@ -18,6 +18,7 @@ import {
 } from "./Actions";
 import { ProjectMark } from "./ProjectMark";
 import { activity } from "./status";
+import type { CleanupTarget } from "./WorkspaceCleanup";
 import { type HostEntry, type Entry, type Group, type ProjectEntry, type Session } from "./entries";
 
 type Sidebar = PluginSidebarViewProps;
@@ -25,6 +26,7 @@ type Props = {
   item: Entry;
   view: Sidebar;
   rename: (ref: WorkspaceRef) => void;
+  cleanup: (target: CleanupTarget) => void;
   fold: (key: string) => void;
   onOpen: (key: string) => void;
   showProvider: boolean;
@@ -524,6 +526,7 @@ function Workspace({
   view,
   fold,
   rename,
+  cleanup,
   onOpen,
   showProvider,
   single = item.single,
@@ -552,6 +555,19 @@ function Workspace({
     worktree: workspace.kind === "worktree",
     diff: online ? workspace.diffStat : null,
     rename: () => rename(ref),
+    cleanup: (label) =>
+      cleanup({
+        host,
+        name: label,
+        count,
+        visibleCount,
+        identity: {
+          hostId: ref.hostId,
+          workspaceId: ref.id,
+          path: workspace.directory,
+          worktree: workspace.kind === "worktree",
+        },
+      }),
   };
   if (single)
     return (
@@ -682,11 +698,20 @@ function Workspace({
   );
 }
 
-export function SidebarRow({ item, view, rename, fold, onOpen, showProvider, multi }: Props) {
+export function SidebarRow({
+  item,
+  view,
+  rename,
+  cleanup,
+  fold,
+  onOpen,
+  showProvider,
+  multi,
+}: Props) {
   if (item.kind === "host") return <HostRow item={item} view={view} fold={fold} />;
   if (item.kind === "project" || item.kind === "source")
     return <Project item={item} view={view} fold={fold} multi={multi} />;
-  const actions = { view, fold, rename, onOpen, showProvider };
+  const actions = { view, fold, rename, cleanup, onOpen, showProvider };
   if (item.kind === "workspace") return <Workspace item={item} {...actions} />;
   if (item.workspace) return <Workspace item={item.workspace} single={item} {...actions} />;
   return <Conversation item={item} view={view} onOpen={onOpen} showProvider={showProvider} />;

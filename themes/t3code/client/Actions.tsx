@@ -30,6 +30,7 @@ type Common = {
 export type WorkspaceTarget = Common & {
   ref: WorkspaceRef;
   rename: () => void;
+  cleanup: (name: string) => void;
   branch?: string | null;
   shared: boolean;
   worktree: boolean;
@@ -577,7 +578,17 @@ export function Options({
                 },
                 !online,
               )}
-              {action("移除工作区", "Archive", () => go("archive"), !online, true)}
+              {action("归档工作区", "Archive", () => go("archive"), !online)}
+              {action(
+                "删除工作区",
+                "Trash2",
+                () => {
+                  close();
+                  group.cleanup(group.name);
+                },
+                !online,
+                true,
+              )}
             </>
           ) : null}
           {"editIcon" in target ? (
@@ -654,7 +665,7 @@ export function Options({
               : "普通项目目录会保留。托管目录在最后一个工作区移除后可能被删除。"}
           </Text>
           {action(
-            "确认移除",
+            "确认归档",
             "Archive",
             () =>
               void perform(async () => {
@@ -664,13 +675,11 @@ export function Options({
                   confirm,
                   () => version.current === at,
                 );
-                toast.show(
-                  confirm.host + " · 工作区「" + shortName(confirm.name) + "」已移除并归档",
-                );
+                toast.show(confirm.host + " · 工作区「" + shortName(confirm.name) + "」已归档");
               }),
             !online,
             true,
-            "确认移除工作区 · " + host + " · " + confirm.name,
+            "确认归档工作区 · " + host + " · " + confirm.name,
           )}
         </>
       ) : session ? (
@@ -740,7 +749,7 @@ export function Options({
       open
       title={
         confirm
-          ? "移除工作区"
+          ? "归档工作区"
           : deleting
             ? "删除会话"
             : page === "alias"

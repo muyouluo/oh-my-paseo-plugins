@@ -1,5 +1,6 @@
 import { ProjectIcons } from "./ProjectMark";
 import { Rename } from "./Naming";
+import { WorkspaceCleanup, type CleanupTarget } from "./WorkspaceCleanup";
 import { useState } from "react";
 import { SidebarRow, measure } from "./Rows";
 import { Toolbar, type Filter } from "./Toolbar";
@@ -37,6 +38,7 @@ const empty = new Set<string>();
 export function Threads(view: PluginSidebarViewProps) {
   const { colors: c, fontSize } = view.theme;
   const [editing, rename] = useState<WorkspaceRef | null>(null);
+  const [cleanup, showCleanup] = useState<CleanupTarget | null>(null);
   const [term, setTerm] = useState("");
   const [filter, setFilter] = useState<Filter>("全部");
   const hosts = useHosts();
@@ -294,6 +296,7 @@ export function Threads(view: PluginSidebarViewProps) {
         item={item}
         view={view}
         rename={rename}
+        cleanup={showCleanup}
         fold={(key) => {
           if (item.kind === "host" && item.expanded) keepHeader(key);
           toggle([key]);
@@ -308,6 +311,9 @@ export function Threads(view: PluginSidebarViewProps) {
 
   return (
     <View style={[flex, { paddingHorizontal: 9, gap: 2 }]}>
+      {cleanup ? (
+        <WorkspaceCleanup target={cleanup} view={view} close={() => showCleanup(null)} />
+      ) : null}
       {view.active.workspace ? <WorkspaceScope reference={view.active.workspace} /> : null}
       {approvals.map((workspace) => (
         <ApprovalWatch key={workspace.key} workspace={workspace} publish={publish} />

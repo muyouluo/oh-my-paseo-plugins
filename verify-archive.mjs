@@ -4,11 +4,17 @@ import { registerHooks } from "node:module";
 // Resolve the plugin's extensionless TS import in Node's native test runner.
 const resolver = registerHooks({
   resolve(specifier, context, next) {
-    return next(specifier === "../shared/sessionGuard" ? specifier + ".ts" : specifier, context);
+    return next(
+      ["../shared/sessionGuard", "../shared/workspaceGuard", "./sessionGuard"].includes(specifier)
+        ? specifier + ".ts"
+        : specifier,
+      context,
+    );
   },
 });
 const { archiveSession, archiveWorkspace, deleteSession } =
   await import("./themes/t3code/client/archive.ts");
+const { inspect, advance } = await import("./themes/t3code/server/cleanup.ts");
 resolver.deregister();
 
 const workspace = { ref: { hostId: "home", id: "w" }, path: "/project", worktree: true };
@@ -264,4 +270,143 @@ for (const setup of [
   };
   await assert.rejects(archiveWorkspace(api, workspace, ready), /未提交/);
   assert.deepEqual(calls, [[], []], "never force or retry a warned workspace archive");
+}
+
+// Simulate two pages and an archived conversation invisible to the sidebar.
+// A step never selects an ID by directory, title, prefix, or array length.
+const target = { hostId: "home", workspaceId: "w", path: workspace.path, worktree: true };
+function batch() {
+  const { agent, api, calls, group } = fixture();
+  const records = [
+    { ...idle, id: "b", updatedAt: "2", archivedAt: null },
+    { ...idle, id: "a", updatedAt: "1", status: "closed", archivedAt: "1" },
+  ];
+  api.agents.list = async ({ filter, page }) => {
+    assert.deepEqual(filter, {
+      workspaceId: "w",
+      includeArchived: true,
+      includeInternal: true,
+      includeBackground: true,
+    });
+    const index = Number(page.cursor ?? 0);
+    const more = index + 1 < records.length;
+    return {
+      entries: records.slice(index, index + 1).map((agent) => ({ agent })),
+      pageInfo: {
+        nextCursor: more ? String(index + 1) : null,
+        hasMore: more,
+        totalCount: records.length,
+      },
+    };
+  };
+  const queued = new Set();
+  api.agents.ref = (id) => ({
+    ...agent,
+    refresh: async () => ({ agent: records.find((r) => r.id === id) }),
+    queue: {
+      list: async () => {
+        assert(!records.find((r) => r.id === id).archivedAt);
+        return { held: false, items: queued.has(id) ? ["message"] : [] };
+      },
+    },
+  });
+  const remove = async (id) => {
+    calls.push(id);
+    const i = records.findIndex((r) => r.id === id);
+    assert(i >= 0);
+    records.splice(i, 1);
+    return { deletedId: id };
+  };
+  return {
+    api,
+    records,
+    calls,
+    group,
+    queued,
+    remove,
+    run: (plan, completed) => advance({ target, plan, completed }, api, remove),
+  };
+}
+
+{
+  const { api, run, calls } = batch();
+  const plan = await inspect(target, api);
+  assert.deepEqual(
+    plan.sessions.map((r) => r.id),
+    ["a", "b"],
+  );
+  assert.deepEqual(await run(plan, 0), { kind: "deleted", deletedId: "a" });
+  await assert.rejects(run(plan, 0), /变化/);
+  assert.deepEqual(await run(plan, 1), { kind: "deleted", deletedId: "b" });
+  assert.deepEqual(calls, ["a", "b"]);
+  assert.deepEqual(await run(plan, 2), { kind: "archived", workspaceId: "w" });
+  assert.deepEqual(calls, ["a", "b", []]);
+}
+
+for (const patch of [
+  { id: "replacement" },
+  { workspaceId: "neighbor" },
+  { updatedAt: "new" },
+  { archivedAt: "new" },
+  { background: true },
+  { internal: true },
+  { status: "running" },
+  { pendingPermissions: [{}] },
+  { requiresAttention: true },
+  { cwd: "/elsewhere" },
+]) {
+  const { api, records, calls, run } = batch();
+  const plan = await inspect(target, api);
+  Object.assign(records[0], patch);
+  await assert.rejects(run(plan, 0));
+  assert.deepEqual(calls, [], JSON.stringify(patch));
+}
+{
+  const { api, run, queued, calls } = batch();
+  const plan = await inspect(target, api);
+  queued.add("b");
+  await assert.rejects(run(plan, 0), /队列/);
+  assert.deepEqual(calls, [], "a later queued session prevents even the first deletion");
+  queued.clear();
+  await run(plan, 0);
+  await assert.rejects(
+    advance({ target, plan, completed: 1 }, api, async () => {
+      throw Error("lost response");
+    }),
+    /lost response/,
+  );
+  await assert.rejects(run(plan, 2), /变化/);
+  assert.deepEqual(calls, ["a"], "partial failure never archives");
+}
+{
+  const { api, records, run, calls } = batch();
+  const plan = await inspect(target, api);
+  await run(plan, 0);
+  await run(plan, 1);
+  records.push({ ...idle, id: "added", updatedAt: "3" });
+  await assert.rejects(run(plan, 2), /变化/);
+  assert.deepEqual(calls, ["a", "b"], "an arrival stops the final archive");
+}
+{
+  const { api, records, run, calls, group } = batch();
+  await assert.rejects(inspect({ ...target, hostId: "another" }, api));
+  records.length = 0;
+  const plan = await inspect(target, api);
+  group.archive = async (...args) => {
+    calls.push(args);
+    return { archivedAt: null, warnings: [{ code: "directory.not_empty" }] };
+  };
+  await assert.rejects(run(plan, 0), /托管目录/);
+  assert.deepEqual(calls, [[]], "empty workspace only attempts ordinary archive");
+}
+{
+  const { api, calls } = batch();
+  const list = api.agents.list;
+  api.agents.list = async (opts) => {
+    const page = await list(opts);
+    page.pageInfo.nextCursor = null;
+    return page;
+  };
+  await assert.rejects(inspect(target, api), /变化/);
+  assert.deepEqual(calls, []);
 }
