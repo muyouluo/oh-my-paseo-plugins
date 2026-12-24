@@ -1,13 +1,13 @@
-import { useState, type ReactNode, type Ref } from "react";
+import { useCallback, useState, type ReactNode, type Ref } from "react";
 import { Modal as NativeModal, View, useWindowDimensions } from "react-native";
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
-import { ScrollView } from "@getpaseo/plugin/client/ui";
-import { menuKeys } from "./web";
+import { Modal, ScrollView } from "@getpaseo/plugin/client/ui";
+import { menuKeys, showMenuLayer } from "./web";
 
 export type Anchor = { x: number; y: number; alignEnd?: boolean; menuRef?: Ref<View> };
 const flex = { flex: 1, minWidth: 0 };
-// The sidebar view has no SDK popover anchor. React Native's transparent modal
-// supplies focus trapping, focus return and Escape without reaching into the DOM.
+// React Native handles focus return and Escape. Mark the plugin's own layer
+// as a popover so Paseo leaves Escape to it instead of interrupting the chat.
 export function DesktopMenu({
   view,
   anchor,
@@ -21,6 +21,10 @@ export function DesktopMenu({
 }) {
   const { width, height } = useWindowDimensions();
   const [measured, measure] = useState(0);
+  const [fallback, setFallback] = useState(false);
+  const present = useCallback((element: View | null) => {
+    if (element && !showMenuLayer(element)) setFallback(true);
+  }, []);
   const c = view.theme.colors;
   const menuWidth = Math.min(anchor.alignEnd ? 244 : 278, width - 20);
   const maxHeight = Math.max(80, height - 20);
@@ -29,10 +33,37 @@ export function DesktopMenu({
     Math.min(width - menuWidth - 10, anchor.alignEnd ? anchor.x - menuWidth : anchor.x),
   );
   const top = Math.max(10, Math.min(height - measured - 10, anchor.y));
+  if (fallback)
+    return (
+      <Modal
+        open
+        title={anchor.alignEnd ? "筛选与排序" : "更多操作"}
+        onOpenChange={(open) => {
+          if (!open) close();
+        }}
+      >
+        <Modal.Content>
+          <View ref={anchor.menuRef} {...menuKeys}>
+            {children}
+          </View>
+        </Modal.Content>
+      </Modal>
+    );
   return (
     <NativeModal transparent visible onRequestClose={close} animationType="none">
       <View
-        style={flex}
+        ref={present}
+        style={{
+          position: "absolute",
+          left: 0,
+          top: 0,
+          width: "100%",
+          height: "100%",
+          margin: 0,
+          borderWidth: 0,
+          padding: 0,
+          backgroundColor: "transparent",
+        }}
         {...{ onContextMenu: (e: { preventDefault(): void }) => e.preventDefault(), ...menuKeys }}
       >
         <View

@@ -13,6 +13,26 @@ export function hint(label: string) {
   };
 }
 
+// The host checks :popover-open in its window capture listener, before
+// element key handlers. On older engines use the SDK's own dialog instead.
+export function showMenuLayer(element: unknown) {
+  const layer = element as {
+    popover: string;
+    showPopover?: () => void;
+    matches(selector: string): boolean;
+  };
+  if (typeof layer.showPopover !== "function") return false;
+  try {
+    if (!layer.matches(":popover-open")) {
+      layer.popover = "manual";
+      layer.showPopover();
+    }
+    return layer.matches(":popover-open");
+  } catch {
+    return false;
+  }
+}
+
 type Choice = { focus(): void };
 type KeyEvent = {
   key: string;
