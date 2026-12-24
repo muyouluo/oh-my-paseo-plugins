@@ -13,8 +13,10 @@ const changed = "工作区或会话已变化，请重新核对删除范围";
 export async function inspect(target: WorkspaceIdentity, api: Api) {
   const { workspaceId, hostId } = target;
   const workspace = api.workspaces.ref(workspaceId);
-  const live = await checkWorkspace(workspace, target);
-  const sessions = await listSessions(api, { hostId, workspaceId }, "delete");
+  const [live, sessions] = await Promise.all([
+    checkWorkspace(workspace, target),
+    listSessions(api, { hostId, workspaceId }, "delete"),
+  ]);
   return { title: live.title ?? null, sessions };
 }
 
@@ -38,7 +40,7 @@ function verifyRemaining(current: CleanupPlan, plan: CleanupPlan, completed: num
 export async function advance(
   { target, plan, completed }: Request,
   api: Api,
-  remove: Remove,
+  remove: Remove | undefined,
   checkTime: () => void,
 ) {
   const current = await inspect(target, api);
@@ -49,6 +51,7 @@ export async function advance(
     await finishArchive(api.workspaces.ref(target.workspaceId));
     return { kind: "archived" as const, workspaceId: target.workspaceId };
   }
+  if (!remove) throw new Error(changed);
   async function check(item: CleanupPlan["sessions"][number]) {
     try {
       await checkSession(api.agents.ref(item.id), { ...target, agentId: item.id }, item);

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { useRpc, type PluginSidebarViewProps, type WorkspaceRef } from "@getpaseo/plugin/client";
 import { Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { inspectCleanup, advanceCleanup, type CleanupPlan } from "../shared/cleanup";
 import type { WorkspaceIdentity } from "../shared/workspaceGuard";
 import { checkActiveIds } from "../shared/inventory";
+import { checkAvailable, exclusive } from "./archive";
 import { row, flex } from "./Changes";
 
 export type CleanupTarget = {
@@ -82,20 +83,25 @@ export function WorkspaceCleanup({
     working(true);
     let done = 0;
     try {
-      for (; done < total; done++) {
+      checkAvailable(identity.hostId, identity.workspaceId);
+      await exclusive(identity.hostId, identity.workspaceId, async () => {
+        for (; done < total; done++) {
+          if (!mounted.current) return;
+          const reply = await step({ target: identity, plan, completed: done });
+          if (reply.kind !== "deleted" || reply.deletedId !== plan.sessions[done].id)
+            throw new Error("删除结果不确定，请刷新列表核对。");
+          progress(done + 1);
+        }
         if (!mounted.current) return;
         const reply = await step({ target: identity, plan, completed: done });
-        if (reply.kind !== "deleted" || reply.deletedId !== plan.sessions[done].id)
-          throw new Error("删除结果不确定，请刷新列表核对。");
-        progress(done + 1);
-      }
-      if (!mounted.current) return;
-      const reply = await step({ target: identity, plan, completed: done });
-      if (reply.kind !== "archived" || reply.workspaceId !== identity.workspaceId)
-        throw new Error("工作区归档结果不确定，请刷新列表核对。");
-      onArchived(target.ref);
-      toast.show(host + " · " + (done ? "已永久删除 " + done + " 个会话，" : "") + "已归档工作区");
-      close();
+        if (reply.kind !== "archived" || reply.workspaceId !== identity.workspaceId)
+          throw new Error("工作区归档结果不确定，请刷新列表核对。");
+        onArchived(target.ref);
+        toast.show(
+          host + " · " + (done ? "已永久删除 " + done + " 个会话，" : "") + "已归档工作区",
+        );
+        close();
+      });
     } catch (e) {
       fail(
         (done < total
@@ -171,16 +177,20 @@ export function WorkspaceCleanup({
                   minHeight: 46,
                   borderRadius: 8,
                   paddingHorizontal: 12,
-                  opacity: busy ? 0.5 : 1,
+                  opacity: ready ? 1 : 0.5,
                   backgroundColor: pressed ? c.surface2 : c.surface0,
                 },
               ]}
             >
-              <Icon
-                name={total ? "Trash2" : "Archive"}
-                size={16}
-                color={total ? c.statusDanger : c.foreground}
-              />
+              {busy ? (
+                <ActivityIndicator size="small" color={c.foregroundMuted} />
+              ) : (
+                <Icon
+                  name={total ? "Trash2" : "Archive"}
+                  size={16}
+                  color={total ? c.statusDanger : c.foreground}
+                />
+              )}
               <Text
                 style={[
                   flex,
@@ -194,7 +204,7 @@ export function WorkspaceCleanup({
                 {busy
                   ? completed === total
                     ? "正在核对并归档工作区…"
-                    : "已删除 " + completed + " / " + total + " 个会话…"
+                    : "正在删除第 " + (completed + 1) + " / " + total + " 个会话…"
                   : total
                     ? "确认永久删除 " + total + " 个会话"
                     : "确认归档工作区"}

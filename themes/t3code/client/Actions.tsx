@@ -17,7 +17,14 @@ import {
 import { bookmarks } from "./Preferences";
 import { activityTime, archiveBlockedReason } from "./status";
 import { aliasKey, flip } from "./navigation";
-import { archiveSession, archiveWorkspace, deleteSession } from "./archive";
+import {
+  archiveScope,
+  archiveSession,
+  archiveWorkspace,
+  checkAvailable,
+  deleteSession,
+} from "./archive";
+import { archives } from "./archiveWindow";
 import { removeSession } from "../shared/deleteSession";
 import { row, flex } from "./Changes";
 
@@ -30,6 +37,8 @@ type Common = {
 };
 export type WorkspaceTarget = Common & {
   ref: WorkspaceRef;
+  title: string | null;
+  archiveBlocked?: string;
   rename: () => void;
   remove?: () => Promise<void>;
   sessionIds: readonly string[];
@@ -162,18 +171,21 @@ function useActions(target: Target) {
     workspace?.worktree,
   ]);
 
-  async function archiveAgent(item: SessionTarget) {
-    const at = version.current;
+  function archiveAgent(item: SessionTarget) {
     if (item.blockedReason) throw new Error(item.blockedReason);
-    await archiveSession(getPaseoClient(item.ref.hostId), item, () => at === version.current);
+    const { ref, workspaceId } = item;
+    checkAvailable(ref.hostId, workspaceId, true);
+    const label = item.host + " · " + shortName(item.name);
+    archives.enqueue({
+      key: ref.key,
+      hostId: ref.hostId,
+      workspaceId,
+      agentId: ref.id,
+      label,
+      run: (valid) => archiveSession(getPaseoClient(ref.hostId), item, valid),
+      failed: (e) => toast.error(label + " · " + userError(e)),
+    });
     lastArchiveAt = Date.now();
-    toast.show(
-      item.host +
-        " · 已归档「" +
-        shortName(item.name) +
-        "」。在原工作区的「命令中心 → 已归档」恢复",
-      { durationMs: 5200 },
-    );
   }
 
   return { version, armed, archiveAgent, toast };
@@ -195,17 +207,16 @@ export function ActionRow({
   }, [suspendHover]);
   const [anchor, show] = useState<Anchor | "sheet" | null>(null);
   const [touching, touch] = useState(false);
-  const [busy, setBusy] = useState(false);
   const container = useRef<View>(null);
   const menuRef = useRef<View>(null);
   const { version, armed, archiveAgent, toast } = useActions(target);
   const desktop = view.layout.platform === "web" && !view.layout.compact;
-  const tools = desktop && !touching && (hover || busy) && !anchor;
+  const tools = desktop && !touching && hover && !anchor;
   const session = "alias" in target ? target : undefined;
   const workspace = "rename" in target ? target : undefined;
   const c = view.theme.colors;
   function menu() {
-    if (busy || anchor) return;
+    if (anchor) return;
     if (!desktop || touching) return show("sheet");
     const at = version.current;
     container.current?.measureInWindow((x, y, width) => {
@@ -217,7 +228,7 @@ export function ActionRow({
   function context(event: CommandEvent) {
     event.preventDefault();
     event.stopPropagation();
-    if (busy || anchor) return;
+    if (anchor) return;
     // A secondary click should open the menu at the pointer. Key events
     // (including Shift+F10) use the trailing edge of the row.
     if (desktop && !touching && event.clientX && event.clientY) {
@@ -264,20 +275,17 @@ export function ActionRow({
         }
       : {};
 
-  async function quick(item: SessionTarget, { nativeEvent }: GestureResponderEvent) {
+  function quick(item: SessionTarget, { nativeEvent }: GestureResponderEvent) {
     const pressed = armed.current;
     armed.current = null;
-    if (busy || !tools || pressed !== version.current || Date.now() - lastArchiveAt < 450) return;
+    if (!tools || pressed !== version.current || Date.now() - lastArchiveAt < 450) return;
     if (nativeEvent.pageX && nativeEvent.pageY) {
       lastShortcut = { x: nativeEvent.pageX, y: nativeEvent.pageY, at: Date.now() };
     }
-    setBusy(true);
     try {
-      await archiveAgent(item);
+      archiveAgent(item);
     } catch (error) {
       toast.error(userError(error));
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -290,14 +298,12 @@ export function ActionRow({
           testID="t3-archive-agent"
           accessibilityRole="button"
           accessibilityLabel={label}
-          accessibilityState={{ disabled: busy }}
-          disabled={busy}
           onPressIn={() => {
             if (tools) armed.current = version.current;
           }}
           onPress={(event) => {
             event.stopPropagation();
-            void quick(item, event);
+            quick(item, event);
           }}
           style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => ({
             flex: 1,
@@ -307,7 +313,7 @@ export function ActionRow({
             backgroundColor: pressed || hovered ? c.surface2 : "transparent",
           })}
         >
-          <Icon name={busy ? "Loader" : "Archive"} color={c.foregroundMuted} size={15} />
+          <Icon name="Archive" color={c.foregroundMuted} size={15} />
         </Pressable>
       </View>
     );
@@ -363,7 +369,7 @@ export function Options({
   const c = view.theme.colors;
   const sm = view.theme.fontSize?.sm ?? 12;
   const base = view.theme.fontSize?.base ?? 14;
-  const [page, go] = useState<"actions" | "archive" | "delete" | "alias">("actions");
+  const [page, go] = useState<"actions" | "delete" | "alias">("actions");
   // A host filter never changes the installation that receives the RPC.
   const [source, setSource] = useState<string | null>();
   useEffect(() => {
@@ -385,7 +391,7 @@ export function Options({
   const [deleteVersion, reviewVersion] = useState<string>();
   const [ready, allowConfirm] = useState(false);
   useEffect(() => {
-    if (page !== "archive" && page !== "delete") return;
+    if (page !== "delete") return;
     // A double tap on the menu entry must not also activate its confirmation.
     const timer = setTimeout(() => allowConfirm(true), 400);
     return () => clearTimeout(timer);
@@ -399,17 +405,30 @@ export function Options({
   function dismiss() {
     if (!working.current) close();
   }
-  async function perform(fn: () => Promise<unknown>) {
+  async function perform(fn: (release: (label: string) => void) => Promise<unknown>) {
     if (working.current) return;
     working.current = true;
     setBusy(true);
     fail("");
+    // Once a checked deletion is submitted we may leave the menu. Never
+    // close a different menu the user has opened while the RPC was running.
+    let released = "";
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await fn();
-      close();
+      await fn((label) => {
+        released = label;
+        close();
+        timer = setTimeout(
+          () => toast.show(label + " · 正在删除会话…", { durationMs: 1500 }),
+          1200,
+        );
+      });
+      if (!released) close();
     } catch (e) {
-      fail(userError(e));
+      if (released) toast.error(released + " · " + userError(e));
+      else fail(userError(e));
     } finally {
+      clearTimeout(timer);
       working.current = false;
       setBusy(false);
     }
@@ -499,11 +518,37 @@ export function Options({
         .setMetadata({ [aliasKey]: name.trim() || null }),
     );
   }
-  const confirm = page === "archive" ? group : undefined;
+  function schedule(item: SessionTarget | WorkspaceTarget) {
+    try {
+      if ("alias" in item) archiveAgent(item);
+      else {
+        if (item.archiveBlocked) throw new Error(item.archiveBlocked);
+        const { ref } = item;
+        checkAvailable(ref.hostId, ref.id);
+        const scope = archiveScope(getPaseoClient(ref.hostId), item);
+        const label = item.host + " · " + shortName(item.name);
+        archives.enqueue({
+          key: ref.key,
+          hostId: ref.hostId,
+          workspaceId: ref.id,
+          label,
+          run: async (valid) => {
+            await archiveWorkspace(getPaseoClient(ref.hostId), item, valid, scope);
+            if (valid()) item.archived();
+          },
+          failed: (e) => toast.error(label + " · " + userError(e)),
+        });
+        lastArchiveAt = Date.now();
+      }
+      close();
+    } catch (e) {
+      fail(userError(e));
+    }
+  }
   const deleting = page === "delete" ? session : undefined;
   const actions = page === "actions";
   const wide = !!anchor || (header && !view.layout.compact && view.layout.platform === "web");
-  const full = !!confirm || !!deleting || expanded;
+  const full = !!deleting || expanded;
   const diff = group?.diff;
   const title = target.name;
   const summary = [
@@ -578,6 +623,19 @@ export function Options({
         {online && session?.blockedReason && page !== "alias" ? (
           <Text style={{ color: c.statusWarning, fontSize: sm }}>{session.blockedReason}</Text>
         ) : null}
+        {group?.archiveBlocked && actions ? (
+          <Text style={{ color: c.statusWarning, fontSize: sm }}>{group.archiveBlocked}</Text>
+        ) : group && actions && online ? (
+          <Text style={{ color: c.foregroundMuted, fontSize: sm }}>
+            {group.count ? "归档全部会话并关闭终端。" : "归档会关闭终端。"}
+            {group.count > group.visibleCount
+              ? "含筛选隐藏的 " + (group.count - group.visibleCount) + " 个。"
+              : ""}
+            {group.worktree
+              ? "若无其他工作区使用，托管工作树可能被删除。"
+              : "若无其他工作区使用，托管目录可能被删除。"}
+          </Text>
+        ) : null}
         {online && actions && (session || group) && source !== undefined && !local ? (
           <Text style={{ color: c.foregroundMuted, fontSize: sm }}>
             {source === null
@@ -599,7 +657,7 @@ export function Options({
               {action(
                 "归档会话",
                 "Archive",
-                () => void perform(() => archiveAgent(session)),
+                () => schedule(session),
                 !online || !!session.blockedReason,
               )}
               {action(
@@ -627,13 +685,23 @@ export function Options({
                 !online,
               )}
               {removeRow ? action("从侧栏移除", "EyeOff", () => void perform(removeRow)) : null}
-              {action("归档工作区", "Archive", () => go("archive"), !online)}
+              {action(
+                "归档工作区",
+                "Archive",
+                () => schedule(group),
+                !online || !!group.archiveBlocked,
+              )}
               {action(
                 "删除工作区",
                 "Trash2",
                 () => {
-                  close();
-                  group.cleanup(group.name);
+                  try {
+                    checkAvailable(group.ref.hostId, group.ref.id);
+                    close();
+                    group.cleanup(group.name);
+                  } catch (e) {
+                    fail(userError(e));
+                  }
                 },
                 !online || !local,
                 true,
@@ -673,17 +741,22 @@ export function Options({
             </Text>
           ) : null}
           {action(
-            "确认永久删除",
+            busy ? "正在核对并永久删除…" : "确认永久删除",
             "Trash2",
             () =>
-              void perform(async () => {
+              void perform(async (release) => {
                 const at = version.current;
                 if (deleting.blockedReason) throw new Error(deleting.blockedReason);
+                const label = deleting.host + " · " + shortName(deleting.name);
                 await deleteSession(
                   getPaseoClient(deleting.ref.hostId),
                   deleting,
                   () => version.current === at,
-                  remove,
+                  (input) => {
+                    const result = remove(input);
+                    release(label);
+                    return result;
+                  },
                 );
                 toast.show(deleting.host + " · 已删除会话「" + shortName(deleting.name) + "」");
               }),
@@ -694,60 +767,6 @@ export function Options({
               !!deleting.blockedReason,
             true,
             "确认永久删除会话 · " + host + " · " + deleting.name,
-          )}
-        </>
-      ) : confirm ? (
-        <>
-          <Text
-            style={{
-              color: c.foreground,
-              fontSize: base,
-              paddingHorizontal: 10,
-              paddingVertical: 5,
-            }}
-          >
-            {confirm.count
-              ? "归档工作区及全部 " + confirm.count + " 个会话，从所有设备的侧栏移除。"
-              : "归档工作区，从所有设备的侧栏移除。"}
-            {confirm.count > confirm.visibleCount
-              ? "其中 " + (confirm.count - confirm.visibleCount) + " 个会话未在当前筛选中显示。"
-              : ""}
-          </Text>
-          <Text
-            style={{
-              color: c.statusWarning,
-              fontSize: sm,
-              paddingHorizontal: 10,
-              paddingBottom: 6,
-            }}
-          >
-            归档会关闭此工作区的终端。
-            {confirm.worktree
-              ? "最后一个工作区移除后，Paseo 可能删除托管工作树。请先保存更改。"
-              : "普通项目目录会保留。托管目录在最后一个工作区移除后可能被删除。"}
-          </Text>
-          {action(
-            "确认归档",
-            "Archive",
-            () =>
-              void perform(async () => {
-                const at = version.current;
-                await archiveWorkspace(
-                  getPaseoClient(confirm.ref.hostId),
-                  confirm,
-                  () => version.current === at,
-                );
-                confirm.archived();
-                toast.show(
-                  confirm.host +
-                    " · 工作区「" +
-                    shortName(confirm.name) +
-                    "」已归档，可在「命令中心 → 已归档」恢复",
-                );
-              }),
-            !online || !ready,
-            true,
-            "确认归档工作区 · " + host + " · " + confirm.name,
           )}
         </>
       ) : session ? (
@@ -816,13 +835,7 @@ export function Options({
     <Modal
       open
       title={
-        confirm
-          ? "归档工作区"
-          : deleting
-            ? "删除会话"
-            : page === "alias"
-              ? "设置别名"
-              : labels[target.ref.kind] + "操作"
+        deleting ? "删除会话" : page === "alias" ? "设置别名" : labels[target.ref.kind] + "操作"
       }
       onOpenChange={(open) => {
         if (!open) dismiss();

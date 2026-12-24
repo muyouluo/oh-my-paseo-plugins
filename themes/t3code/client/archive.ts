@@ -2,6 +2,7 @@ import type { AgentRef, WorkspaceRef, getPaseoClient } from "@getpaseo/plugin/cl
 import { checkWorkspace, finishArchive } from "../shared/workspaceGuard";
 import { checkSession, type SessionIdentity } from "../shared/sessionGuard";
 import { checkActiveIds, checkAll, listSessions } from "../shared/inventory";
+import { archives } from "./archiveWindow";
 
 type Api = ReturnType<typeof getPaseoClient>;
 type Session = { ref: AgentRef; workspaceId: string; path: string; updatedAt: string };
@@ -10,12 +11,20 @@ type Workspace = {
   path: string;
   worktree: boolean;
   sessionIds: readonly string[];
+  title: string | null;
 };
 
 // A filtered list can unmount and remount the same row during a request.
 // Serialize the request across both the menu and the row, including its workspace.
 const active = new Set<string>();
-async function exclusive(host: string, workspace: string, fn: () => Promise<void>) {
+export function checkAvailable(host: string, workspace: string, allowSiblings = false) {
+  if (
+    active.has(JSON.stringify([host, workspace])) ||
+    (!allowSiblings && archives.busy(host, workspace))
+  )
+    throw new Error("这个工作区正在归档或删除会话，请稍候");
+}
+export async function exclusive(host: string, workspace: string, fn: () => Promise<void>) {
   const key = JSON.stringify([host, workspace]);
   if (active.has(key)) throw new Error("这个工作区正在归档或删除会话，请稍候");
   active.add(key);
@@ -40,8 +49,10 @@ function runSessionAction(
   return exclusive(ref.hostId, workspaceId, async () => {
     const handle = api.agents.ref(ref.id);
     const identity = { hostId: ref.hostId, agentId: ref.id, workspaceId, path };
-    if (action === "archive") await listSessions(api, identity, { parentId: ref.id });
-    await checkSession(handle, identity, { updatedAt: target.updatedAt, archivedAt: null });
+    await Promise.all([
+      action === "archive" ? listSessions(api, identity, { parentId: ref.id }) : undefined,
+      checkSession(handle, identity, { updatedAt: target.updatedAt, archivedAt: null }),
+    ]);
     if (!stillEligible()) throw new Error("会话状态已改变，已取消操作");
     if (action !== "archive") {
       const result = await action({ ...identity, updatedAt: target.updatedAt });
@@ -57,27 +68,59 @@ export function archiveSession(api: Api, target: Session, stillEligible: () => b
   return runSessionAction(api, target, stillEligible, "archive");
 }
 
-export function deleteSession(
+export async function deleteSession(
   api: Api,
   target: Session,
   stillEligible: () => boolean,
   remove: RemoveSession,
 ) {
+  checkAvailable(target.ref.hostId, target.workspaceId);
   return runSessionAction(api, target, stillEligible, remove);
 }
 
-export function archiveWorkspace(api: Api, target: Workspace, stillEligible: () => boolean) {
+// Read the scope during the undo window. Capture failures too so a canceled
+// operation cannot produce an unhandled rejection.
+export function archiveScope(api: Api, target: Workspace) {
+  return listSessions(api, { hostId: target.ref.hostId, workspaceId: target.ref.id }, "archive")
+    .then((sessions) => {
+      checkActiveIds(target.sessionIds, sessions);
+      return { sessions };
+    })
+    .catch((error: unknown) => ({ error }));
+}
+
+export function archiveWorkspace(
+  api: Api,
+  target: Workspace,
+  stillEligible: () => boolean,
+  scope?: ReturnType<typeof archiveScope>,
+) {
   const { ref, path, worktree } = target;
   return exclusive(ref.hostId, ref.id, async () => {
     const handle = api.workspaces.ref(ref.id);
     const identity = { hostId: ref.hostId, workspaceId: ref.id, path, worktree };
-    const sessions = await listSessions(api, identity, "archive");
-    checkActiveIds(target.sessionIds, sessions);
-    await checkAll(sessions, (item) =>
-      checkSession(api.agents.ref(item.id), { ...identity, agentId: item.id }, item, true),
-    );
-    await checkWorkspace(handle, identity);
-    checkActiveIds(target.sessionIds, await listSessions(api, identity, "archive"));
+    const snapshot = await (scope ?? archiveScope(api, target));
+    if ("error" in snapshot) throw snapshot.error;
+    const { sessions } = snapshot;
+    const [live] = await Promise.all([
+      checkWorkspace(handle, identity),
+      checkAll(sessions, (item) =>
+        checkSession(api.agents.ref(item.id), { ...identity, agentId: item.id }, item, true),
+      ),
+    ]);
+    if ((live.title ?? null) !== target.title) throw new Error("工作区名称已改变，已取消归档");
+    const final = await listSessions(api, identity, "archive");
+    checkActiveIds(target.sessionIds, final);
+    if (
+      sessions.length !== final.length ||
+      sessions.some(
+        (s, i) =>
+          s.id !== final[i].id ||
+          s.updatedAt !== final[i].updatedAt ||
+          s.archivedAt !== final[i].archivedAt,
+      )
+    )
+      throw new Error("会话状态已改变，已取消归档");
     if (!stillEligible()) throw new Error("工作区已改变，请重新确认归档范围");
     await finishArchive(handle);
   });

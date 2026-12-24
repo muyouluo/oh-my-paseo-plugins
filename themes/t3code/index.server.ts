@@ -3,6 +3,7 @@ import { projectIcons } from "./shared/projectIcons";
 import { namedRequest } from "./shared/naming";
 import { removeSession } from "./shared/deleteSession";
 import {
+  authorizeDeletion,
   cleanupDeadline,
   deleteSession,
   deletionHost,
@@ -16,13 +17,17 @@ export default function register(server: PluginServerContext) {
   server.registerSettings(projectIcons);
   server.handle(removeSession, deleteSession);
   server.handle(inspectCleanup, async (target, context) => {
-    await deletionHost(target.hostId, context, true);
+    await authorizeDeletion(target.hostId, context, true);
     return inspect(target, context.paseo);
   });
   server.handle(advanceCleanup, (input, context) =>
     withCleanupLock(input.target.workspaceId, async () => {
       const checkTime = cleanupDeadline();
-      const remove = await deletionHost(input.target.hostId, context, true);
+      await authorizeDeletion(input.target.hostId, context, true);
+      const remove =
+        input.completed < input.plan.sessions.length
+          ? await deletionHost(input.target.hostId)
+          : undefined;
       return advance(input, context.paseo, remove, checkTime);
     }),
   );

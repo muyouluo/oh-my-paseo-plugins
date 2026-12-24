@@ -14,6 +14,9 @@ import type { PluginClientContext, PluginChatFooterItemProps } from "@getpaseo/p
 import palettes from "./client/palettes";
 import { useSessionHeader } from "./client/TabActions";
 import { Threads } from "./client/Threads";
+import { ComposerPill } from "@getpaseo/plugin/client/ui";
+import { archives } from "./client/archiveWindow";
+import { useArchives } from "./client/ArchiveNotice";
 import { Review, ReviewLink, openReview } from "./client/Review";
 
 export default function register(client: PluginClientContext) {
@@ -48,6 +51,25 @@ export default function register(client: PluginClientContext) {
       <SwitchPill {...props} client={client} />
     ) : null;
   }
+  function UndoPill(props: PluginComposerPillItemProps) {
+    const { pending } = useArchives();
+    if (
+      pending.some(
+        (item) =>
+          item.hostId === props.host.id &&
+          item.workspaceId === props.workspaceId &&
+          (!item.agentId || item.agentId === props.agentId),
+      )
+    )
+      return (
+        <ComposerPill
+          icon="Undo2"
+          label={pending.length > 1 ? "恢复全部待归档项" : "恢复 · 取消归档"}
+          onPress={() => archives.restore(pending)}
+        />
+      );
+    return null;
+  }
   function Draft(props: PluginComposerItemProps) {
     const flags = useFeatures();
     return flags && (flags.starter || flags.switcher) ? (
@@ -59,7 +81,15 @@ export default function register(client: PluginClientContext) {
     return flags ? <WorkspaceName {...props} visible={flags.naming} /> : null;
   }
   const cleanup = [
+    sidebarView.subscribe(() => {
+      if (!enabled()) archives.reset();
+    }),
     palettes(client),
+    client.addComposerPillItem({
+      id: "archive-undo",
+      title: "恢复待归档项",
+      Component: UndoPill,
+    }),
     client.addSettingsScreen({
       id: "display",
       title: "显示与交互",
@@ -117,6 +147,7 @@ export default function register(client: PluginClientContext) {
     }),
   ];
   return async () => {
+    archives.reset();
     for (let i = cleanup.length - 1; i >= 0; i--) await cleanup[i]();
   };
 }

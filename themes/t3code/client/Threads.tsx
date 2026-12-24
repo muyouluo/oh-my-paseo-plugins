@@ -1,4 +1,5 @@
 import { ProjectIcons } from "./ProjectMark";
+import { ArchiveNotice, useArchives } from "./ArchiveNotice";
 import { Rename } from "./Naming";
 import { WorkspaceCleanup, type CleanupTarget } from "./WorkspaceCleanup";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -53,6 +54,8 @@ export function Threads(view: PluginSidebarViewProps) {
   const pins = useSettings(bookmarks);
   const removal = useSettings(removedWorkspaces);
   const removed = new Set(removal.status === "ready" ? removal.values.keys : []);
+  const { pending: scheduled, sending } = useArchives();
+  const archiving = new Set([...scheduled, ...sending].map((item) => item.key));
   const toast = useToast();
   async function changeRemoval(ref: WorkspaceRef, hide: boolean) {
     if (removal.status !== "ready" || removal.saving)
@@ -163,7 +166,7 @@ export function Threads(view: PluginSidebarViewProps) {
         finished,
         active,
         history.current.previous,
-        groups.get("idle") ?? [],
+        (groups.get("idle") ?? []).filter((ref) => !archiving.has(ref.key)),
         removed,
       );
       if (next) view.navigation.openWorkspace(next);
@@ -236,10 +239,12 @@ export function Threads(view: PluginSidebarViewProps) {
     const list: TreeEntry[] = [];
     for (const ref of [...group.items].sort(priority(pinned))) {
       // Removing a tree row must never conceal a pending request or a running task.
-      if (!allowed && removed.has(ref.key)) continue;
-      const agents = (byWorkspace.get("match/" + ref.key) ?? []).filter(
-        (a) => !allowed || allowed.has(a.key) || (online(a.hostId) && kept.has(a.key)),
-      );
+      if (!allowed && (removed.has(ref.key) || archiving.has(ref.key))) continue;
+      const agents = (byWorkspace.get("match/" + ref.key) ?? []).filter((a) => {
+        if (allowed?.has(a.key)) return true;
+        if (archiving.has(ref.key) || archiving.has(a.key)) return false;
+        return !allowed || (online(a.hostId) && kept.has(a.key));
+      });
       if (allowed) for (const a of agents) if (!allowed.has(a.key)) retainedCount++;
       const showWorkspace =
         (!allowed && matches.has(ref.key)) || (filter === "待处理" && pending.has(ref.key));
@@ -346,7 +351,7 @@ export function Threads(view: PluginSidebarViewProps) {
     offset += length;
     return frame;
   });
-  const paddingBottom = view.layout.compact ? 85 : 10;
+  const paddingBottom = view.layout.compact && !archiving.size ? 85 : 10;
   const keys = rows.map(entryKey);
   const { keepHeader, ...position } = useListPosition(scope, keys, layout, paddingBottom);
   function render({ item }: { item: Entry }) {
@@ -460,6 +465,7 @@ export function Threads(view: PluginSidebarViewProps) {
           />
         </SidebarMotion>
       </ProjectIcons>
+      <ArchiveNotice view={view} />
     </View>
   );
 }

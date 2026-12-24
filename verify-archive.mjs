@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
+import { mock } from "node:test";
+import { archives } from "./themes/t3code/client/archiveWindow.ts";
 
 // Resolve the plugin's extensionless TS import in Node's native test runner.
 const resolver = registerHooks({
@@ -10,6 +12,7 @@ const resolver = registerHooks({
         "../shared/workspaceGuard",
         "../shared/inventory",
         "./sessionGuard",
+        "./archiveWindow",
       ].includes(specifier)
         ? specifier + ".ts"
         : specifier,
@@ -17,7 +20,7 @@ const resolver = registerHooks({
     );
   },
 });
-const { archiveSession, archiveWorkspace, deleteSession } =
+const { archiveScope, archiveSession, archiveWorkspace, checkAvailable, deleteSession } =
   await import("./themes/t3code/client/archive.ts");
 const { inspect, advance } = await import("./themes/t3code/server/cleanup.ts");
 const { checkActiveIds } = await import("./themes/t3code/shared/inventory.ts");
@@ -25,6 +28,7 @@ resolver.deregister();
 
 const workspace = {
   ref: { hostId: "home", id: "w" },
+  title: null,
   path: "/project",
   worktree: true,
   sessionIds: ["s"],
@@ -90,6 +94,95 @@ function fixture() {
     },
   };
   return { api, agent, group, calls };
+}
+
+// The grace period must not issue a write. Stale buttons from another
+// render must not cancel new work, and undo must never race a sent request.
+mock.timers.enable({ apis: ["setTimeout", "Date"], now: 10000 });
+try {
+  const { api, calls } = fixture();
+  const errors = [];
+  const job = {
+    key: "home/s",
+    hostId: "home",
+    workspaceId: "w",
+    agentId: "s",
+    label: "session",
+    run: (valid) => archiveSession(api, session, valid),
+    failed: (e) => errors.push(e.message),
+  };
+  const sibling = {
+    ...job,
+    key: "home/b",
+    agentId: "b",
+    run: async () => {
+      calls.push("b");
+    },
+  };
+  archives.enqueue(job);
+  const first = archives.snapshot().pending;
+  assert.throws(() => archives.enqueue(job), /待归档/);
+  assert.throws(() => archives.enqueue({ ...job, agentId: undefined }), /待归档/);
+  assert.throws(() => checkAvailable("home", "w"), /正在归档/);
+  checkAvailable("other", "w");
+  await assert.rejects(
+    deleteSession(api, session, ready, async () => calls.push("delete")),
+    /正在归档/,
+  );
+  mock.timers.tick(4900);
+  archives.enqueue(sibling);
+  archives.restore(first);
+  mock.timers.tick(4999);
+  assert.equal(archives.snapshot().pending.length, 2);
+  archives.restore(archives.snapshot().pending);
+  mock.timers.tick(5001);
+  assert.deepEqual(calls, []);
+  checkAvailable("home", "w");
+
+  archives.enqueue(job);
+  archives.enqueue(sibling);
+  const batch = archives.snapshot().pending;
+  mock.timers.tick(5000);
+  archives.restore(batch);
+  assert.equal(archives.snapshot().sending.length, 2);
+  assert.throws(() => archives.enqueue(job), /待归档/);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, [[], "b"]);
+  assert.deepEqual(errors, []);
+  checkAvailable("home", "w");
+
+  archives.enqueue(job);
+  archives.reset();
+  mock.timers.tick(5000);
+  archives.enqueue(job);
+  mock.timers.setTime(Date.now() + 12000);
+  mock.timers.tick(1);
+  assert.match(errors[0], /超时/);
+  checkAvailable("home", "w");
+  archives.enqueue(job);
+  mock.timers.tick(5000);
+  archives.reset();
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, [[], "b"], "unload also invalidates in-flight checks");
+} finally {
+  archives.reset();
+  mock.timers.reset();
+}
+
+{
+  const { api, group, calls } = fixture();
+  const scope = archiveScope(api, workspace);
+  await scope;
+  const original = await group.refresh();
+  group.refresh = async () => ({ ...original, title: "renamed" });
+  await assert.rejects(archiveWorkspace(api, workspace, ready, scope), /名称/);
+  group.refresh = async () => original;
+  api.agents.list = async () => ({
+    entries: [{ agent: { ...idle, updatedAt: "v2" } }],
+    pageInfo: { hasMore: false },
+  });
+  await assert.rejects(archiveWorkspace(api, workspace, ready, scope), /已改变/);
+  assert.deepEqual(calls, []);
 }
 
 for (const status of ["idle", "closed"]) {
@@ -381,6 +474,7 @@ function batch() {
   assert.throws(() => checkActiveIds(["other"], plan.sessions), /变化/);
   assert.throws(() => checkActiveIds(["a"], plan.sessions), /变化/);
   await assert.rejects(run(plan, 0, expired), /deadline/);
+  await assert.rejects(advance({ target, plan, completed: 0 }, api, undefined, ready), /变化/);
   assert.deepEqual(calls, []);
   assert.deepEqual(
     plan.sessions.map((r) => r.id),
@@ -393,7 +487,10 @@ function batch() {
   assert.deepEqual(await run(plan, 1), { kind: "deleted", deletedId: "b" });
   await assert.rejects(run(plan, 2, expired), /deadline/);
   assert.deepEqual(calls, ["a", "b"]);
-  assert.deepEqual(await run(plan, 2), { kind: "archived", workspaceId: "w" });
+  assert.deepEqual(await advance({ target, plan, completed: 2 }, api, undefined, ready), {
+    kind: "archived",
+    workspaceId: "w",
+  });
   assert.deepEqual(calls, ["a", "b", []]);
 }
 

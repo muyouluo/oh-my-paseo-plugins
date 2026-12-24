@@ -421,7 +421,7 @@ function Conversation({
   workspace,
 }: ConversationProps & {
   item: Session;
-  workspace?: WorkspaceTarget & { title?: string | null; stats: boolean; unresolved: boolean };
+  workspace?: WorkspaceTarget & { stats: boolean; unresolved: boolean };
 }) {
   const { ref, pending, online, host, pinned } = item;
   const agent = useSessionInfo(ref);
@@ -601,6 +601,12 @@ function Workspace({
     ref,
     path: workspace.directory,
     name,
+    title: workspace.title ?? null,
+    archiveBlocked: workspace.archivingAt
+      ? "主机正在归档此工作区"
+      : unresolved || ["running", "waiting", "needs_input"].includes(workspace.indicator)
+        ? "工作区仍有任务或输入请求，请先处理"
+        : undefined,
     host,
     pinned,
     online,
@@ -637,7 +643,7 @@ function Workspace({
         view={view}
         onOpen={onOpen}
         showProvider={showProvider}
-        workspace={{ ...target, title: workspace.title, stats: item.stats, unresolved }}
+        workspace={{ ...target, stats: item.stats, unresolved }}
       />
     );
   const inWorkspace = view.active.workspace?.key === ref.key;

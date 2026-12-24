@@ -22,7 +22,7 @@ export async function withCleanupLock<T>(workspaceId: string, run: () => Promise
 
 // The public 0.22 SDK has archive(), but only the official CLI exposes hard delete.
 // Plugin RPCs run on the installation host, even in a multi-host sidebar.
-export async function deletionHost(
+export async function authorizeDeletion(
   hostId: string,
   context: PluginHandlerContext,
   workspace = false,
@@ -45,6 +45,11 @@ export async function deletionHost(
   }
   if ((await context.paseo.hosts.list()).self.serverId !== hostId)
     throw new Error("请只连接目标主机后再删除");
+}
+
+// Check the CLI on each actual hard delete. Preview and empty-workspace
+// archive use only the SDK, so they do not need a CLI subprocess.
+export async function deletionHost(hostId: string) {
   const cli = process.env.PASEO_CLI || "paseo";
   const options = { timeout: 10000, maxBuffer: 1024 * 1024 };
   const daemon = await execCommand(cli, ["daemon", "status", "--json"], options)
@@ -86,7 +91,8 @@ export async function deleteSession(
   if (handle.address.serverId !== hostId)
     throw new Error("请在该会话所在主机的 T3 Code 侧栏中删除");
   return withCleanupLock(target.workspaceId, async () => {
-    const remove = await deletionHost(hostId, context);
+    await authorizeDeletion(hostId, context);
+    const remove = await deletionHost(hostId);
     await checkSession(handle, target, { updatedAt: target.updatedAt, archivedAt: null });
     checkTime();
     return remove(agentId);
