@@ -32,7 +32,8 @@ function legible(text, bg) {
 
 // Keep the canvas, sidebar and timeline fills in sync with the preview.
 for (const [id, canvas, sidebar, message, primary, hover, active] of [
-  ["dark", "#191a1c", "#161719", "#2a2c30", "#80a0ca", "#212326", "#303338"],
+  ["dark", "#151515", "#292929", "#252525", "#91c9b5", "#333333", "#404040"],
+  ["graphite", "#191a1c", "#161719", "#2a2c30", "#80a0ca", "#212326", "#303338"],
   ["light", "#fcfcfc", "#fafafa", "#ebebed", "#1b4ed8", "#fcfcfc", "#ffffff"],
 ]) {
   const palette = themes[id];
@@ -64,7 +65,9 @@ for (const [id, canvas, sidebar, message, primary, hover, active] of [
   assert.notEqual(ink.normal, ink.detail);
   legible(canvas, primary);
   legible(c.foreground, message);
-  if (id === "dark") {
+  if (id !== "light") {
+    assert.equal(luminance(sidebar) > luminance(canvas), id === "dark");
+    assert.equal(ink.outline, id === "dark" ? "#525252" : "transparent");
     const body = contrast(c.foreground, canvas);
     assert(body >= 9 && body <= 13, "keep dark text clear without the old 19:1 glare");
     assert(contrast(active, hover) >= 1.2, "selection must stand out from hover");

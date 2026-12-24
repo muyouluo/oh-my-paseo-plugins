@@ -45,20 +45,21 @@ for (const entry of plugins) {
     fs.accessSync(new URL(entry.path + "/" + entry.preview, import.meta.url));
   }
   if (entry.path.startsWith("themes/")) {
-    assert.equal(manifest.media.length, 2);
+    const themeIds = entry.id === "t3code" ? ["dark", "graphite", "light"] : ["light", "dark"];
+    assert.deepEqual(manifest.media, themeIds.map((id) => id + ".png"));
     for (const image of manifest.media) {
       fs.accessSync(new URL(entry.path + "/" + image, import.meta.url));
     }
     const palette = entry.id === "t3code" ? "client/palettes.ts" : "index.client.ts";
     const { default: register } = await import(`./${entry.path}/${palette}`);
-    verifyThemes(register);
+    verifyThemes(register, themeIds);
   }
 }
 
 assert(ids.has("antigravity"));
 assert(ids.has("t3code"));
 
-function verifyThemes(register) {
+function verifyThemes(register, themeIds) {
   const themes = new Map();
   const cleanup = register({
     addTheme(theme) {
@@ -68,9 +69,9 @@ function verifyThemes(register) {
     },
   });
 
-  for (const id of ["light", "dark"]) {
+  for (const id of themeIds) {
     const theme = themes.get(id);
-    assert.equal(theme.appearance, id);
+    assert.equal(theme.appearance, id === "light" ? "light" : "dark");
     // Paseo ignores unknown theme fields and logs a warning for each registration.
     assert.deepEqual(Object.keys(theme).sort(), ["appearance", "colors", "id", "name"]);
     for (const key of [
@@ -86,7 +87,8 @@ function verifyThemes(register) {
     }
     for (const color of Object.values(theme.colors)) assert.match(color, /^#[0-9a-f]{6}$/i);
   }
-  assert.equal(themes.size, 2);
+  assert.equal(themes.size, themeIds.length);
+  assert.equal(new Set([...themes.values()].map((theme) => theme.name)).size, themeIds.length);
   cleanup();
   assert.equal(themes.size, 0);
 }

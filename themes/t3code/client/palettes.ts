@@ -17,9 +17,9 @@ const light = {
   foregroundExtraMuted: "#71717b",
   ring: "#1b4ed8",
 };
-// Keep long passages off pure black. The accent also serves as a fill
-// with the canvas color as its foreground in Paseo.
-const dark = {
+
+// Preserve the previous Dark palette for people who prefer a darker sidebar.
+const graphite = {
   background: "#191a1c",
   foreground: "#d0d1d4",
   raised: "#202225",
@@ -36,6 +36,24 @@ const dark = {
   ring: "#80a0ca",
 };
 
+// Keep the existing Dark id so upgrades retain the selected theme.
+const dark = {
+  background: "#151515",
+  foreground: "#d9d9d9",
+  raised: "#1d1d1d",
+  control: "#242424",
+  surface3: "#252525",
+  surface4: "#353535",
+  sidebar: "#292929",
+  sidebarHover: "#333333",
+  sidebarSelected: "#404040",
+  border: "#2c2c2c",
+  accent: "#91c9b5",
+  mutedForeground: "#ababab",
+  foregroundExtraMuted: "#aeaeae",
+  ring: "#87bdaa",
+};
+
 export default function register(client: PluginClientContext) {
   const removeLight = client.addTheme({
     id: "light",
@@ -49,7 +67,14 @@ export default function register(client: PluginClientContext) {
     appearance: "dark",
     colors: dark,
   });
+  const removeGraphite = client.addTheme({
+    id: "graphite",
+    name: "T3 Code Graphite",
+    appearance: "dark",
+    colors: graphite,
+  });
   return () => {
+    removeGraphite();
     removeDark();
     removeLight();
   };
@@ -71,7 +96,7 @@ function matches(c: Colors, palette: typeof light) {
 
 // Give small labels a little more contrast than solid controls.
 export function accentInk(c: Colors) {
-  return matches(c, dark) ? "#87a8d1" : c.accent;
+  return matches(c, graphite) ? "#87a8d1" : c.accent;
 }
 
 export function sidebarColors(c: Colors) {
@@ -80,13 +105,31 @@ export function sidebarColors(c: Colors) {
       sidebar: dark.sidebar,
       hover: dark.sidebarHover,
       active: dark.sidebarSelected,
+      outline: "#525252",
+      field: "#313131",
+      fieldBorder: "#393939",
+      selectedTab: dark.sidebarSelected,
+      text: "#e3e3e3",
+      normal: "#bebebe",
+      detail: dark.foregroundExtraMuted,
+      work: dark.accent,
+      unread: "#6cc7a8",
+      approval: "#dcba87",
+      input: "#a9c4dd",
+      failure: "#e69b93",
+    };
+  if (matches(c, graphite))
+    return {
+      sidebar: graphite.sidebar,
+      hover: graphite.sidebarHover,
+      active: graphite.sidebarSelected,
       outline: "transparent",
       field: "#1d1f22",
-      fieldBorder: dark.border,
-      selectedTab: dark.sidebarSelected,
-      text: dark.foreground,
+      fieldBorder: graphite.border,
+      selectedTab: graphite.sidebarSelected,
+      text: graphite.foreground,
       normal: "#aeb0b6",
-      detail: dark.foregroundExtraMuted,
+      detail: graphite.foregroundExtraMuted,
       work: accentInk(c),
       unread: "#80b59e",
       approval: "#cda977",
