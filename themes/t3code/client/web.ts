@@ -11,7 +11,7 @@ import {
   type Appearance,
   type Layout,
 } from "./appearance";
-import { createScene, sceneWidth, sceneHeight, type Scene, type Brush } from "./scenes";
+import { boatPose, createScene, sceneWidth, sceneHeight, type Scene, type Brush } from "./scenes";
 import { drawFox, fur, type FoxPaint } from "./fox";
 import { makeWater, waterWidth, waterHeight, waterX, waterY } from "./water";
 import { wallpapers } from "./wallpapers";
@@ -127,6 +127,18 @@ type CanvasNode = LayerNode & {
     restore(): void;
     translate(x: number, y: number): void;
     rotate(a: number): void;
+    getImageData(x: number, y: number, width: number, height: number): { data: Uint8ClampedArray };
+    drawImage(
+      i: ImageNode,
+      sx: number,
+      sy: number,
+      sw: number,
+      sh: number,
+      x: number,
+      y: number,
+      w: number,
+      h: number
+    ): void;
     createImageData(width: number, height: number): { data: Uint8ClampedArray };
     putImageData(image: { data: Uint8ClampedArray }, x: number, y: number): void;
     drawImage(i: ImageNode, x: number, y: number): void;
@@ -381,24 +393,39 @@ function foxArtist(w: Browser, ctx: Painter, day: boolean) {
   };
   return (t: number) => drawFox(brush, t, day);
 }
-function lakeArtist(w: Browser, ctx: Painter, day: boolean) {
+function lakeArtist(w: Browser, ctx: Painter, day: boolean, image: ImageNode) {
   const surface = w.document!.createElement("canvas");
   surface.width = waterWidth;
   surface.height = waterHeight;
   const grid = surface.getContext("2d");
-  if (!grid) return () => {};
-  const pixels = grid.createImageData(waterWidth, waterHeight),
-    water = makeWater(day);
+  if (!grid) return;
+  grid.drawImage(
+    image,
+    waterX,
+    waterY,
+    sceneWidth - waterX,
+    sceneHeight - waterY,
+    0,
+    0,
+    waterWidth,
+    waterHeight
+  );
+  const pixels = grid.createImageData(waterWidth, waterHeight);
+  const samples = grid.getImageData(0, 0, waterWidth, waterHeight).data;
+  if (!samples[3]) return;
+  const water = makeWater(day, samples);
   return (t: number) => {
-    water(t, pixels.data);
+    const boat = boatPose(t);
+    water(t, pixels.data, boat.x, boat.lamp * (day ? 0.5 : 1));
     grid.putImageData(pixels, 0, 0);
     ctx.drawImage(surface, waterX, waterY, sceneWidth - waterX, sceneHeight - waterY);
   };
 }
-
 function animateScene(
   w: Browser,
   parent: NodeBox,
+  image: ImageNode,
+  darkUI: boolean,
   scene: Scene,
   light: boolean,
   moving: boolean,
@@ -414,11 +441,7 @@ function animateScene(
   canvas.height = sceneHeight;
   canvas.setAttribute(moving ? "data-t3-" + scene : "data-t3-still", "true");
   parent.appendChild(canvas);
-  const foreground = scene === "mist" ? lakeArtist(w, ctx, light) : foxArtist(w, ctx, light);
-  if (!moving) {
-    foreground(playhead[scene]);
-    return () => canvas.remove();
-  }
+  let foreground = scene === "snow" ? foxArtist(w, ctx, light) : undefined;
   // Cache each soft edge once rather than rebuilding gradients every frame.
   const sprites = new Map<string, CanvasNode>();
   const colors = {
@@ -458,24 +481,57 @@ function animateScene(
       ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
       ctx.fill();
     },
-    arc(x, y, r, start, end, alpha, color) {
-      ctx.globalAlpha = alpha;
-      ctx.lineWidth = 0.82;
-      ctx.strokeStyle = color;
-      ctx.beginPath();
-      ctx.ellipse(x, y, r, r * 0.127, 0, start, end);
-      ctx.stroke();
+    skiff(x, y, roll, stroke) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(roll);
+      ctx.globalAlpha = 1;
+      for (const side of [-1, 1]) {
+        const tip = side * (34 - 2.6 * stroke);
+        const dip = -0.8 + 1.4 * stroke;
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = light ? "#6f5340" : "#112c38";
+        ctx.beginPath();
+        ctx.moveTo(side * 9, -5.6);
+        ctx.lineTo(tip, dip);
+        ctx.stroke();
+        ctx.fillStyle = ctx.strokeStyle;
+        ctx.beginPath();
+        ctx.ellipse(tip, dip, 3.1, 0.82, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = light ? "#f3f3e8" : "#92c6d4";
+        ctx.globalAlpha = 0.38 + 0.22 * stroke;
+        ctx.beginPath();
+        ctx.ellipse(tip, 1.4 - roll * tip, 6 + stroke * 2, 0.58, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      const fill = (ink: string, path: string) => {
+        ctx.fillStyle = ink;
+        ctx.fill(new w.Path2D(path));
+      };
+      fill(light ? "#384648" : "#092432", "M-15 -9 Q0 -4 15 -9 L11 -1 Q0 1 -11 -1 Z");
+      fill("#b48551", "M-12 -8 Q2 -5 14 -8 Q7 -3 -3 -5Z");
+      fill(light ? "#374149" : "#091d29", "M-8 -6 Q-5 -17 -2 -12 L1 -5Z");
+      fill("#e3ae67", "M-3 -12 L1 -6 -2 -7Z");
+      fill("#293640", "M-7 -13 L-4 -16 -1 -13Z");
+      fill("#b18355", "M5 -6 L5 -11 7 -11 7 -6Z");
+      ctx.restore();
     },
-    wing(x, y, width, lift, alpha) {
+    wing(x, y, width, lift, alpha, bank) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(bank);
       ctx.globalAlpha = alpha;
-      ctx.fillStyle = "#102e40";
+      ctx.fillStyle = darkUI && !light ? "#c1d7df" : "#021928";
       ctx.beginPath();
-      ctx.moveTo(x - width, y - lift);
-      ctx.quadraticCurveTo(x - width * 0.47, y - lift - 1, x, y - 0.8);
-      ctx.quadraticCurveTo(x + width * 0.53, y - lift - 1, x + width, y - lift);
-      ctx.quadraticCurveTo(x + width * 0.51, y - lift + 0.4, x, y + 1.65);
-      ctx.quadraticCurveTo(x - width * 0.5, y - lift + 0.3, x - width, y - lift);
+      ctx.moveTo(-width, -lift);
+      ctx.quadraticCurveTo(-width * 0.47, -lift - 1.4, 0, -0.65);
+      ctx.quadraticCurveTo(width * 0.52, -lift - 1.4, width, -lift);
+      ctx.quadraticCurveTo(width * 0.57, -lift + 0.74, 0, 1.9);
+      ctx.quadraticCurveTo(-width * 0.51, -lift + 0.72, -width, -lift);
       ctx.fill();
+      ctx.restore();
     },
   };
   const draw = createScene(scene, brush, light);
@@ -483,6 +539,13 @@ function animateScene(
     prior = 0,
     elapsed = playhead[scene];
   const interval = scene === "mist" ? 1000 / 20 : 1000 / 30;
+  function render() {
+    if (!ctx || !foreground) return;
+    ctx.clearRect(0, 0, sceneWidth, sceneHeight);
+    ctx.globalAlpha = 1;
+    foreground(elapsed);
+    draw(elapsed);
+  }
   const tick = (ms: number) => {
     if (doc.hidden || !canvas.isConnected) {
       raf = undefined;
@@ -492,20 +555,40 @@ function animateScene(
     if (ms - prior < interval - 0.5) return;
     elapsed += Math.min(90, ms - prior) * 0.001;
     prior = ms;
-    ctx.clearRect(0, 0, sceneWidth, sceneHeight);
     playhead[scene] = elapsed;
-    ctx.globalAlpha = 1;
-    foreground(elapsed);
-    draw(elapsed);
+    render();
   };
   function visible() {
     if (raf !== undefined) w.cancelAnimationFrame(raf);
     prior = 0;
     raf = doc.hidden ? undefined : w.requestAnimationFrame(tick);
   }
-  doc.addEventListener("visibilitychange", visible);
-  visible();
-  foreground(elapsed);
+  function start() {
+    render();
+    if (!moving || !foreground) return;
+    doc.addEventListener("visibilitychange", visible);
+    visible();
+  }
+  if (scene === "mist") {
+    // Sample the bundled WebP once. Restricted browsers can still animate
+    // the birds, mist and lamp over the original painting.
+    void image.decode().then(
+      () => {
+        if (!canvas.isConnected) return;
+        try {
+          foreground = lakeArtist(w, ctx, light, image);
+        } catch {
+          // The browser may prohibit reading pixels, even on a local canvas.
+        }
+        if (!foreground) {
+          delete brush.skiff;
+          foreground = () => {};
+        }
+        start();
+      },
+      () => canvas.remove()
+    );
+  } else start();
   return () => {
     doc.removeEventListener("visibilitychange", visible);
     if (raf !== undefined) w.cancelAnimationFrame(raf);
@@ -539,73 +622,73 @@ function background(
   const local = kind === "custom",
     winter = kind === "snow";
   const tone = (a: number) => "rgba(" + (light ? "249,250,248" : "15,24,32") + "," + a + ")";
-  // Blend across the whole scene. Only the strength depends on free space by
-  // the reading column. No vertical stop follows the last character of a line.
-  const opposite = day !== light;
   let column: NodeBox | undefined;
+  // One uninterrupted wash across sky and ground, even when the palette
+  // and the scene use opposite lighting. Only the slope follows free space.
   function shadeTo(space: number) {
-    const base = local
-      ? light
-        ? 0.88
-        : 0.84
-      : opposite
-      ? light
-        ? 0.8
-        : 0.82
-      : winter
-      ? light
-        ? 0.49
-        : 0.46
-      : light
-      ? 0.42
-      : 0.38;
-    const safe = opposite ? base : winter ? (light ? 0.7 : 0.79) : light ? 0.68 : 0.54;
-    const free = Math.min(1, Math.max(0, (space - 0.078) / 0.17));
-    const edge = local ? base : safe + (opposite ? 0.37 - safe : 0.035 - safe) * free;
-    const middle = base + (safe - base) * (1 - free);
-    const tint = (amount: number) => tone(edge + (middle - edge) * amount);
-    // Let the illustrated subject catch the light in the free margin.
-    // A feathered pool follows the tree, never the straight edge of the column.
-    if (winter) {
-      const strength = Math.min(1, Math.max(0, (space - 0.07) / 0.091));
-      const radius = Math.max(3, Math.min(19, 100 * space - 6));
-      const mask = (k: number) => "rgba(0,0,0," + (1 - strength * k) + ")";
-      shade.style.maskImage =
-        "radial-gradient(ellipse " +
-        radius +
-        "% 50% at 94% 73%," +
-        mask(0.82) +
-        " 22%," +
-        mask(0.7) +
-        " 47%," +
-        mask(0.31) +
-        " 73%,black 100%)";
+    if (local) {
+      shade.style.backgroundColor = tone(light ? 0.88 : 0.84);
+      return;
     }
-    // Snow and the lantern meet the bottom of long replies on small displays.
-    // A low vignette keeps the light on the snow out of the type.
-    shade.style.backgroundImage = [
-      ...(!local && winter && !light && !day
-        ? [
-            "radial-gradient(ellipse 23% 26% at 79% 86%," +
-              tone(0.56) +
-              "," +
-              tone(0.28) +
-              " 44%,transparent 100%)",
-          ]
-        : []),
-      "linear-gradient(to bottom," + tone(light ? 0.36 : 0.44) + ",transparent 18%)",
-      "linear-gradient(to top," + tone(light ? 0.2 : winter ? 0.42 : 0.32) + ",transparent 22%)",
-      "radial-gradient(ellipse 49% 102% at 104% 77%," +
+    const free = Math.min(1, Math.max(0, (space - 0.06) / 0.12));
+    const margin = (safe: number, open: number) => safe + free * (open - safe);
+    const top = "linear-gradient(to bottom," + tone(light ? 0.3 : 0.38) + ",transparent 21%)";
+    if (light && !day) {
+      const blue = (a: number) => "rgba(227,239,251," + a + ")";
+      shade.style.backgroundImage = [
+        top,
+        "linear-gradient(108deg," +
+          tone(0.93) +
+          "," +
+          blue(0.85) +
+          " 48%," +
+          blue(margin(0.8, 0.69)) +
+          " 72%," +
+          blue(margin(0.76, 0.3)) +
+          " 100%)",
+      ].join(",");
+      return;
+    }
+    const center = light ? 0.36 : day ? 0.81 : winter ? 0.39 : 0.34;
+    if (winter && day === light) {
+      // Keep the brightest snow under long messages muted. Let the entire
+      // sky open up over the remaining space instead of cutting out the tree.
+      const end = Math.min(0.94, Math.max(0.71, 1 - space));
+      const edge = Math.min(1, Math.max(0, (space - 0.028) / 0.11));
+      const safe = light ? 0.6 : 0.76;
+      const right = safe + edge * ((light ? 0.035 : 0.06) - safe);
+      const stop = (pos: number, a: number) => tone(a) + " " + 100 * pos + "%";
+      const wash =
+        "linear-gradient(90deg," +
         [
-          tint(0) + " 6%",
-          tint(0.1) + " 19%",
-          tint(0.35) + " 32%",
-          tint(0.64) + " 46%",
-          tint(0.82) + " 61%",
-          tint(0.93) + " 76%",
-          tint(0.972) + " 90%",
-          tint(1) + " 100%",
+          stop(0.33, center + (safe - center) * (1 - edge)),
+          stop(end - 0.15, safe - 0.04),
+          stop(end - 0.036, safe),
+          stop(end, safe - 0.034 * edge),
+          stop(end + (1 - end) * 0.44, safe + (right - safe) * 0.56),
+          stop(end + (1 - end) * 0.84, safe + (right - safe) * 0.945),
+          stop(1, right),
         ].join(",") +
+        ")";
+      shade.style.backgroundImage = [top, wash].join(",");
+      return;
+    }
+    const safe = light ? 0.69 : day ? 0.83 : 0.72;
+    const edge = margin(safe, day && !light ? 0.42 : 0.04);
+    const mid = margin(safe, center);
+    const bottom =
+      "linear-gradient(to top," + tone(light ? 0.14 : winter ? 0.54 : 0.24) + ",transparent 23%)";
+    shade.style.backgroundImage = [
+      top,
+      bottom,
+      "linear-gradient(103deg," +
+        tone(center) +
+        "," +
+        tone(center) +
+        " 48%," +
+        tone(mid) +
+        " 72%," +
+        tone(edge) +
         ")",
     ].join(",");
   }
@@ -640,7 +723,7 @@ function background(
       left: "auto",
       top: "auto",
       right: winter ? "max(-3.6%, -8vh)" : "max(-6%, -13vh)",
-      width: winter ? "min(90%, 209vh)" : "min(106%, 234vh)",
+      width: winter ? "min(90%, 209vh)" : "min(106%, 194vh)",
       height: winter ? "90%" : "100%",
       maskImage: winter
         ? "linear-gradient(to right,transparent,black 22%),linear-gradient(to bottom,transparent,black 18%)"
@@ -650,8 +733,9 @@ function background(
     container.appendChild(plate);
     image.src = day ? wallpapers[winter ? "snowDay" : "mistDay"] : wallpapers[kind];
     image.style.objectPosition = "right bottom";
+    if (light && !day && winter) image.style.filter = "saturate(1.2) brightness(1.14)";
     plate.appendChild(image);
-    if (moving || winter) stop = animateScene(w, plate, kind, day, moving, playhead);
+    stop = animateScene(w, plate, image, !light, kind, day, moving, playhead);
     container.appendChild(shade);
   } else {
     image.src = custom;

@@ -12,16 +12,8 @@ export interface Brush {
     color: "mist" | "ice" | "gold" | "peach"
   ): void;
   oval(x: number, y: number, rx: number, ry: number, alpha: number, color: string): void;
-  arc(
-    x: number,
-    y: number,
-    r: number,
-    start: number,
-    end: number,
-    alpha: number,
-    color: string
-  ): void;
-  wing(x: number, y: number, width: number, lift: number, alpha: number): void;
+  skiff?(x: number, y: number, roll: number, stroke: number): void;
+  wing(x: number, y: number, width: number, lift: number, alpha: number, bank: number): void;
 }
 const { PI, cos, sin, min, max } = Math;
 const cycle = PI * 2;
@@ -29,6 +21,16 @@ function randomStream(seed: number) {
   return () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return seed / 4294967296;
+  };
+}
+
+export function boatPose(t: number) {
+  return {
+    x: 1357 + 7 * sin(t * 0.32) + 2.4 * sin(t * 0.71),
+    y: 660.6 + 0.58 * sin(t * 1.84) + 0.29 * cos(t * 2.92),
+    roll: 0.025 * sin(t * 1.84 + 0.5) + 0.013 * sin(t * 3.4),
+    stroke: sin(t * 1.12 + 0.3),
+    lamp: 0.73 + 0.1 * sin(2 * t) + 0.07 * cos(t * 3.7) + 0.05 * sin(t * 6.1),
   };
 }
 function lake(brush: Brush, light: boolean) {
@@ -56,45 +58,30 @@ function lake(brush: Brush, light: boolean) {
       const x = 1060 + i * 47 + 55 * sin(t * 0.32 + i * 1.56);
       brush.glow(x, 636 + 8 * sin(t * 0.41 + i), 165, 12, 0.055 + 0.034 * cos(t * 0.6 + i), "mist");
     }
-    // Elliptical wave fronts expand from the oars, then fade back into the lake.
-    for (let i = 0; i < 6; i++) {
-      const stage = (t / 4.25 + i / 6) % 1,
-        r = 3 + stage * 66;
-      const x = i % 2 ? 1324 : 1390;
-      brush.arc(x, 661, r, 0.11, 3.07, 0.71 * sin(PI * stage) ** 2, light ? "#628797" : "#c5ecf3");
-    }
-    const warmth = 0.68 + 0.18 * sin(2 * t) + 0.1 * cos(t * 3.7);
-    brush.glow(1363, 651, 20, 16, 0.62 * warmth, "gold");
-    brush.oval(1363, 651, 1.9, 1.6, warmth, "#fff6c5");
-    for (let i = 0; i < 18; i++) {
-      const a = i * 1.47 + 2.2 * t,
-        k = i / 18;
-      brush.oval(
-        1362 + sin(a * 0.66) * (1 + 5 * k),
-        665 + 4 * i + 1.2 * sin(a),
-        1.6 + 5 * k + cos(a),
-        0.58 + 0.32 * sin(a),
-        (0.24 + 0.45 * (0.5 + 0.5 * sin(a))) * (1 - k) * warmth,
-        light ? "#fff6cd" : "#ffce80"
+    const boat = boatPose(t);
+    brush.skiff?.(boat.x, boat.y, boat.roll, boat.stroke);
+    const lampX = brush.skiff ? boat.x + 6 : 1363,
+      lampY = brush.skiff ? boat.y - 8 + 6 * boat.roll : 651;
+    brush.glow(lampX, lampY, 17, 15, (light ? 0.54 : 0.88) * boat.lamp, "gold");
+    brush.oval(lampX, lampY, 1.5, 1.35, boat.lamp, "#fff8ce");
+
+    // Each bird banks at the ends of its own orbit. The nearer pass has
+    // a larger wingspan. The flock stays above the ridge even when paused.
+    for (let i = 0; i < 3; i++) {
+      const phase = t * 0.37 + i * 0.66 - 0.6 + 0.15 * sin(t * 0.43 + 2 * i);
+      const near = 0.5 + 0.5 * cos(phase);
+      const beat =
+        sin(t * (12.1 - i * 0.8) + i * 1.87) *
+        (0.12 + 0.88 * (0.5 + 0.5 * cos(t * 2.34 + i * 2.1)) ** 2);
+      const roll = 0.38 * sin(phase) + 0.095 * sin(t * 1.73 + i);
+      brush.wing(
+        1385 + (72 - 5 * i) * sin(phase) + 4 * sin(t * 0.75 + i),
+        245 - 23 * i - 27 * cos(phase) + 7 * sin(phase * 2.1 + i) + 0.76 * beat,
+        (6.7 + 3.1 * near - 0.56 * i) * (1 - 0.17 * Math.abs(cos(phase))),
+        1.55 + beat * (3 + 2.2 * near),
+        0.68 + 0.29 * near,
+        roll
       );
-    }
-    // Three birds glide through the gap in the ridge. Each alternates gliding and flapping.
-    const f = (t + 3) % 26;
-    if (f < 15) {
-      for (let i = 0; i < 3; i++) {
-        const p = (f - i * 0.57) / 13;
-        if (p <= 0 || p >= 1) continue;
-        const alpha = min(1, p * 6, (1 - p) * 5) * 0.78;
-        const phase = t * 2.1 + i * 1.8;
-        const stroke = sin(t * 10.7 + i) * (0.48 + 0.44 * cos(phase));
-        brush.wing(
-          1100 + p * 414,
-          324 - 88 * sin(PI * p) - i * 14 + 6 * sin(p * 9 + i) + stroke * 1.3,
-          7.1 - i * 1.1,
-          1.2 + stroke * 5.5,
-          alpha
-        );
-      }
     }
   };
 }

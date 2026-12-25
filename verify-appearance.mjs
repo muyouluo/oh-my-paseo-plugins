@@ -7,9 +7,15 @@ import {
   layoutFor,
   readAppearance,
 } from "./themes/t3code/client/appearance.ts";
-import { createScene, sceneWidth, sceneHeight } from "./themes/t3code/client/scenes.ts";
+import { boatPose, createScene, sceneWidth, sceneHeight } from "./themes/t3code/client/scenes.ts";
 import { foxPose } from "./themes/t3code/client/fox.ts";
-import { makeWater, waterWidth, waterHeight } from "./themes/t3code/client/water.ts";
+import {
+  makeWater,
+  waterWidth,
+  waterHeight,
+  waterX,
+  waterY,
+} from "./themes/t3code/client/water.ts";
 import { wallpapers } from "./themes/t3code/client/wallpapers.ts";
 
 assert.deepEqual(Object.keys(wallpapers).sort(), ["mist", "mistDay", "snow", "snowDay"]);
@@ -68,17 +74,39 @@ assert.deepEqual(
 );
 
 for (const day of [false, true]) {
-  const draw = makeWater(day);
+  assert.equal(sceneWidth - waterX, waterWidth * 2);
+  assert.equal(sceneHeight - waterY, waterHeight);
   const a = new Uint8ClampedArray(waterWidth * waterHeight * 4);
   const b = new Uint8ClampedArray(a.length);
-  draw(0, a);
-  draw(0.68, b);
-  let changed = 0;
-  for (let i = 3; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) > 15) changed++;
+  const source = new Uint8ClampedArray(a.length).fill(day ? 165 : 58);
+  const draw = makeWater(day, source);
+  const boat = boatPose(0);
+  draw(0, a, boat.x, boat.lamp);
+  draw(0.68, b, boatPose(0.68).x, boatPose(0.68).lamp);
+  let changed = 0,
+    flashes = 0;
+  for (let i = 1; i < a.length; i += 4) {
+    const delta = Math.abs(a[i] - b[i]);
+    if (delta >= 3) changed++;
+    if (delta >= 32) flashes++;
+  }
   assert(changed > waterWidth * waterHeight * 0.18, "the lake itself must move");
-  assert(a[3] === 0 && a[waterWidth * 4 - 1] === 0, "keep the boat and shoreline stationary");
-  draw(0, b);
+  assert(flashes < waterWidth * waterHeight * 0.01, "avoid large patches of flashing water");
+  const alpha = (x, y) => a[4 * ((y - waterY) * waterWidth + Math.floor((x - waterX) / 2)) + 3];
+  assert.equal(alpha(1550, 680), 0, "keep the rocks still");
+  assert.equal(alpha(1357, 652), 255, "avoid a second, stationary boat");
+  draw(0, b, boat.x, boat.lamp);
   assert.deepEqual(a, b);
+  draw(0, b, boat.x, 0);
+  const warmest = (y) => {
+    const row = waterWidth * (y - waterY);
+    let best = 0;
+    for (let x = 1; x < waterWidth; x++) {
+      if (a[4 * (row + x)] - b[4 * (row + x)] > a[4 * (row + best)] - b[4 * (row + best)]) best = x;
+    }
+    return waterX + 2 * best + 1;
+  };
+  assert(Math.abs(warmest(665) - boat.x - 6) < 10, "lamp reflection follows the skiff");
 }
 const poses = Array.from({ length: 160 }, (_, i) => foxPose(i / 20));
 for (const [joint, range] of [
@@ -92,7 +120,7 @@ for (const [joint, range] of [
   const values = poses.map((pose) => pose[joint]);
   assert(Math.max(...values) - Math.min(...values) > range, joint + " needs a visible change");
 }
-function sample(kind, light) {
+function sample(kind, light, hasWater = true) {
   let frame;
   const record =
     (type, index) =>
@@ -109,7 +137,7 @@ function sample(kind, light) {
     {
       glow: record("glow", 4),
       oval: record("oval", 4),
-      arc: record("arc", 5),
+      skiff: hasWater ? (...args) => frame.push(["skiff", ...args]) : undefined,
       wing: record("wing", 4),
     },
     light
@@ -128,15 +156,32 @@ for (const light of [false, true]) {
     for (const t of [0.2, 1, 7, 13, 25.99, 26, 1837, 86400]) {
       const frame = draw(t);
       assert(frame.length < 600);
-      for (const type of kind === "mist" ? ["glow", "oval", "arc"] : ["glow", "oval"]) {
+      for (const type of kind === "mist" ? ["glow", "oval", "wing", "skiff"] : ["glow", "oval"]) {
         const select = (items) => items.filter((item) => item[0] === type);
         assert(select(frame).length > 0);
         assert.notDeepEqual(select(frame), select(first));
       }
     }
     if (kind === "mist") {
-      assert.equal(first.filter(([type]) => type === "wing").length, 3);
-      assert(!draw(16).some(([type]) => type === "wing"));
+      const fallback = sample(kind, light, false);
+      for (const time of [0, 6, 16, 28]) {
+        const frame = fallback(time);
+        assert.equal(frame.filter(([type]) => type === "wing").length, 3);
+        assert.deepEqual(frame.find(([type]) => type === "oval").slice(1, 3), [1363, 651]);
+      }
+      // Cover several orbits, including the old 12-second gap and the wrap.
+      for (let i = 0; i <= 600; i++) {
+        const frame = draw(i / 10);
+        const birds = frame.filter(([type]) => type === "wing");
+        assert.equal(birds.length, 3);
+        for (const [, x, y, width, , alpha] of birds) {
+          assert(x - width > 1290 && x + width < 1474 && y > 150 && y < 288 && alpha > 0.5);
+        }
+        const [, x, y] = frame.find(([type]) => type === "skiff");
+        const lamp = frame.find(([type]) => type === "oval");
+        assert.equal(lamp[1], x + 6);
+        assert(Math.abs(lamp[2] - y + 8) < 0.4);
+      }
     }
   }
 }
