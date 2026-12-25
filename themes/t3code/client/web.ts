@@ -5,11 +5,15 @@ import { palettes, type Scheme } from "./palettes";
 import {
   animatedPhoto,
   readAppearance,
+  layoutFor,
+  changeAppearance,
   forgetPhoto,
   type Appearance,
   type Layout,
 } from "./appearance";
 import { createScene, sceneWidth, sceneHeight, type Scene, type Brush } from "./scenes";
+import { drawFox, fur, type FoxPaint } from "./fox";
+import { makeWater, waterWidth, waterHeight, waterX, waterY } from "./water";
 import { wallpapers } from "./wallpapers";
 
 // Only for inputs whose enclosing field already draws the focus ring.
@@ -118,6 +122,13 @@ type CanvasNode = LayerNode & {
   width: number;
   height: number;
   getContext(kind: "2d"): {
+    createLinearGradient(x: number, y: number, x1: number, y1: number): Fade;
+    save(): void;
+    restore(): void;
+    translate(x: number, y: number): void;
+    rotate(a: number): void;
+    createImageData(width: number, height: number): { data: Uint8ClampedArray };
+    putImageData(image: { data: Uint8ClampedArray }, x: number, y: number): void;
     drawImage(i: ImageNode, x: number, y: number): void;
     drawImage(i: CanvasNode, x: number, y: number, width: number, height: number): void;
     ellipse(
@@ -139,7 +150,7 @@ type CanvasNode = LayerNode & {
     clearRect(x: number, y: number, w: number, h: number): void;
     beginPath(): void;
     arc(x: number, y: number, r: number, a: number, b: number): void;
-    fill(): void;
+    fill(path?: unknown): void;
     fillStyle: string | Fade;
     globalAlpha: number;
   } | null;
@@ -150,14 +161,16 @@ type Change = {
   addedNodes: ArrayLike<{ nodeType: number; namespaceURI: string }>;
   removedNodes: ArrayLike<{ nodeType: number; namespaceURI: string }>;
 };
-const groupKey = Symbol.for("t3code.appearance.v3");
+const groupKey = Symbol.for("t3code.appearance.v4");
 type Group = {
   listeners: Set<Action>;
   values: Appearance;
   custom: string;
   owners: Map<object, Scheme>;
   mounted?: { scheme: Scheme; layout: Layout; stop: Action; custom: string; reduced: boolean };
-  pending?: { scheme: Scheme };
+  first: Scheme;
+  playhead: Record<Scene, number>;
+  pending?: object;
   stopListening?: Action;
   broken?: string;
   reduced: boolean;
@@ -167,6 +180,7 @@ type Group = {
 type Picked = { type: string; size: number };
 type StorageChange = { key: string | null };
 interface Browser {
+  Path2D: new (path: string) => unknown;
   ResizeObserver?: new (cb: Action) => { observe(node: NodeBox): void; disconnect(): void };
   navigator?: { locks?: { request(name: string, run: Action): Promise<void> } };
   addEventListener(name: "storage", fn: (e: StorageChange) => void): void;
@@ -225,7 +239,8 @@ interface Browser {
   cancelAnimationFrame(id: number): void;
 }
 const photoKey = "t3code.glass.image"; // Keep user-provided pictures across the upgrade.
-const layoutKey = "t3code.appearance.v2";
+const legacyKey = "t3code.appearance.v2";
+const layoutKey = "t3code.appearance.v3";
 const imageType = /^data:image\/(?:jpeg|webp|png|apng);base64,/;
 
 const accessQuery = "(forced-colors: active), (prefers-reduced-transparency: reduce)";
@@ -240,23 +255,11 @@ function notify(w: Browser, g: Group) {
 function restore(w: Browser, g: Group) {
   const raw = w.localStorage.getItem(photoKey);
   const custom = raw && imageType.test(raw) ? raw : "";
-  const values = readAppearance(w.localStorage.getItem(layoutKey), !!custom);
+  const stored = w.localStorage.getItem(layoutKey);
+  const values = readAppearance(stored ?? w.localStorage.getItem(legacyKey), !!custom, g.first);
   const different = custom !== g.custom;
-  let changed = different;
-  for (const id of ["light", "dark"] as const) {
-    const a = values[id],
-      b = g.values[id];
-    if (
-      a.wallpaper === b.wallpaper &&
-      a.motion === b.motion &&
-      a.borderless === b.borderless &&
-      !(different && a.wallpaper === "custom")
-    )
-      values[id] = b;
-    else changed = true;
-    if (a.wallpaper !== b.wallpaper && g.pending?.scheme === id) g.pending = undefined;
-  }
-  if (!changed) return;
+  if (!different && JSON.stringify(values) === JSON.stringify(g.values)) return;
+  if (values.wallpaper !== g.values.wallpaper) g.pending = undefined;
   if (different) {
     g.broken = undefined;
     g.pending = undefined;
@@ -265,13 +268,15 @@ function restore(w: Browser, g: Group) {
   g.values = values;
   notify(w, g);
 }
-function groupFor(w: Browser): Group {
+function groupFor(w: Browser, first: Scheme): Group {
   const existing = w[groupKey];
   if (existing) return existing;
   const g: Group = {
     listeners: new Set(),
     owners: new Map(),
-    values: readAppearance(null, false),
+    playhead: { mist: 0, snow: 0 },
+    first,
+    values: readAppearance(null, false, first),
     custom: "",
     version: 0,
     reduced: false,
@@ -315,6 +320,14 @@ function listen(w: Browser, g: Group) {
     g.stopListening = undefined;
   };
   read();
+  // Pin the first active legacy wallpaper once, even across full page reloads.
+  try {
+    if (!w.localStorage.getItem(layoutKey) && w.localStorage.getItem(legacyKey)) {
+      w.localStorage.setItem(layoutKey, JSON.stringify(g.values));
+    }
+  } catch {
+    /* A full or disabled store leaves the in-memory selection usable. */
+  }
   media();
 }
 function release(w: Browser, g: Group) {
@@ -340,7 +353,57 @@ function layer(node: LayerNode) {
   });
 }
 
-function animateScene(w: Browser, parent: NodeBox, scene: Scene, light: boolean): Action {
+type Painter = NonNullable<ReturnType<CanvasNode["getContext"]>>;
+function foxArtist(w: Browser, ctx: Painter, day: boolean) {
+  const patterns = new Map<string, Fade>();
+  for (const [name, [x1, y1, x2, y2, start, mid, end]] of Object.entries(fur)) {
+    const tint = ctx.createLinearGradient(x1, y1, x2, y2);
+    tint.addColorStop(0, start);
+    tint.addColorStop(0.53, mid);
+    tint.addColorStop(1, end);
+    patterns.set(name, tint);
+  }
+  const brush: FoxPaint = {
+    save: () => ctx.save(),
+    restore: () => ctx.restore(),
+    translate: (x, y) => ctx.translate(x, y),
+    rotate: (a) => ctx.rotate(a),
+    path(color, d) {
+      ctx.fillStyle = patterns.get(color) ?? color;
+      ctx.fill(new w.Path2D(d));
+    },
+    oval(color, x, y, rx, ry) {
+      ctx.fillStyle = patterns.get(color) ?? color;
+      ctx.beginPath();
+      ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    },
+  };
+  return (t: number) => drawFox(brush, t, day);
+}
+function lakeArtist(w: Browser, ctx: Painter, day: boolean) {
+  const surface = w.document!.createElement("canvas");
+  surface.width = waterWidth;
+  surface.height = waterHeight;
+  const grid = surface.getContext("2d");
+  if (!grid) return () => {};
+  const pixels = grid.createImageData(waterWidth, waterHeight),
+    water = makeWater(day);
+  return (t: number) => {
+    water(t, pixels.data);
+    grid.putImageData(pixels, 0, 0);
+    ctx.drawImage(surface, waterX, waterY, sceneWidth - waterX, sceneHeight - waterY);
+  };
+}
+
+function animateScene(
+  w: Browser,
+  parent: NodeBox,
+  scene: Scene,
+  light: boolean,
+  moving: boolean,
+  playhead: Record<Scene, number>
+): Action {
   const doc = w.document!,
     canvas = doc.createElement("canvas");
   const ctx = canvas.getContext("2d");
@@ -349,8 +412,13 @@ function animateScene(w: Browser, parent: NodeBox, scene: Scene, light: boolean)
   canvas.style.objectPosition = "right bottom";
   canvas.width = sceneWidth;
   canvas.height = sceneHeight;
-  canvas.setAttribute("data-t3-" + scene, "true");
+  canvas.setAttribute(moving ? "data-t3-" + scene : "data-t3-still", "true");
   parent.appendChild(canvas);
+  const foreground = scene === "mist" ? lakeArtist(w, ctx, light) : foxArtist(w, ctx, light);
+  if (!moving) {
+    foreground(playhead[scene]);
+    return () => canvas.remove();
+  }
   // Cache each soft edge once rather than rebuilding gradients every frame.
   const sprites = new Map<string, CanvasNode>();
   const colors = {
@@ -413,7 +481,7 @@ function animateScene(w: Browser, parent: NodeBox, scene: Scene, light: boolean)
   const draw = createScene(scene, brush, light);
   let raf: number | undefined,
     prior = 0,
-    elapsed = 0;
+    elapsed = playhead[scene];
   const interval = scene === "mist" ? 1000 / 20 : 1000 / 30;
   const tick = (ms: number) => {
     if (doc.hidden || !canvas.isConnected) {
@@ -425,6 +493,9 @@ function animateScene(w: Browser, parent: NodeBox, scene: Scene, light: boolean)
     elapsed += Math.min(90, ms - prior) * 0.001;
     prior = ms;
     ctx.clearRect(0, 0, sceneWidth, sceneHeight);
+    playhead[scene] = elapsed;
+    ctx.globalAlpha = 1;
+    foreground(elapsed);
     draw(elapsed);
   };
   function visible() {
@@ -434,6 +505,7 @@ function animateScene(w: Browser, parent: NodeBox, scene: Scene, light: boolean)
   }
   doc.addEventListener("visibilitychange", visible);
   visible();
+  foreground(elapsed);
   return () => {
     doc.removeEventListener("visibilitychange", visible);
     if (raf !== undefined) w.cancelAnimationFrame(raf);
@@ -447,7 +519,8 @@ function background(
   layout: Layout,
   custom: string,
   reduce: boolean,
-  onError: Action
+  onError: Action,
+  playhead: Record<Scene, number>
 ) {
   const { wallpaper: kind } = layout;
   if (kind === "solid") return;
@@ -462,41 +535,89 @@ function background(
   layer(shade);
   container.setAttribute("data-t3-wallpaper", kind);
   container.style.overflow = "hidden";
+  const day = layout.lighting === "day";
   const local = kind === "custom",
     winter = kind === "snow";
   const tone = (a: number) => "rgba(" + (light ? "249,250,248" : "15,24,32") + "," + a + ")";
-  const base = local ? (light ? 0.9 : 0.86) : winter ? (light ? 0.55 : 0.29) : light ? 0.52 : 0.39;
-  const edge = local ? (light ? 0.8 : 0.78) : 0.035;
-  // Protect the text all the way to the last column, including on smaller laptops.
-  const read = local ? base : light ? 0.66 : winter ? 0.712 : 0.49;
+  // Blend across the whole scene. Only the strength depends on free space by
+  // the reading column. No vertical stop follows the last character of a line.
+  const opposite = day !== light;
   let column: NodeBox | undefined;
-  function shadeTo(end = "50% + 564px") {
+  function shadeTo(space: number) {
+    const base = local
+      ? light
+        ? 0.88
+        : 0.84
+      : opposite
+      ? light
+        ? 0.8
+        : 0.82
+      : winter
+      ? light
+        ? 0.49
+        : 0.46
+      : light
+      ? 0.42
+      : 0.38;
+    const safe = opposite ? base : winter ? (light ? 0.7 : 0.79) : light ? 0.68 : 0.54;
+    const free = Math.min(1, Math.max(0, (space - 0.078) / 0.17));
+    const edge = local ? base : safe + (opposite ? 0.37 - safe : 0.035 - safe) * free;
+    const middle = base + (safe - base) * (1 - free);
+    const tint = (amount: number) => tone(edge + (middle - edge) * amount);
+    // Let the illustrated subject catch the light in the free margin.
+    // A feathered pool follows the tree, never the straight edge of the column.
+    if (winter) {
+      const strength = Math.min(1, Math.max(0, (space - 0.07) / 0.091));
+      const radius = Math.max(3, Math.min(19, 100 * space - 6));
+      const mask = (k: number) => "rgba(0,0,0," + (1 - strength * k) + ")";
+      shade.style.maskImage =
+        "radial-gradient(ellipse " +
+        radius +
+        "% 50% at 94% 73%," +
+        mask(0.82) +
+        " 22%," +
+        mask(0.7) +
+        " 47%," +
+        mask(0.31) +
+        " 73%,black 100%)";
+    }
+    // Snow and the lantern meet the bottom of long replies on small displays.
+    // A low vignette keeps the light on the snow out of the type.
     shade.style.backgroundImage = [
-      "linear-gradient(to bottom," + tone(light ? 0.42 : 0.5) + ",transparent 15%)",
-      "linear-gradient(to top," + tone(light ? 0.22 : 0.36) + ",transparent 10%)",
-      "linear-gradient(to right," +
-        tone(base) +
-        " 40%," +
-        tone(read) +
-        " min(69%,max(48%,100% - 42vh))," +
-        tone(read) +
-        " max(69%,min(100%," +
-        end +
-        "))," +
-        tone(edge) +
-        " max(89%," +
-        end +
-        " + 74px))",
+      ...(!local && winter && !light && !day
+        ? [
+            "radial-gradient(ellipse 23% 26% at 79% 86%," +
+              tone(0.56) +
+              "," +
+              tone(0.28) +
+              " 44%,transparent 100%)",
+          ]
+        : []),
+      "linear-gradient(to bottom," + tone(light ? 0.36 : 0.44) + ",transparent 18%)",
+      "linear-gradient(to top," + tone(light ? 0.2 : winter ? 0.42 : 0.32) + ",transparent 22%)",
+      "radial-gradient(ellipse 49% 102% at 104% 77%," +
+        [
+          tint(0) + " 6%",
+          tint(0.1) + " 19%",
+          tint(0.35) + " 32%",
+          tint(0.64) + " 46%",
+          tint(0.82) + " 61%",
+          tint(0.93) + " 76%",
+          tint(0.972) + " 90%",
+          tint(1) + " 100%",
+        ].join(",") +
+        ")",
     ].join(",");
   }
-  shadeTo();
+  shadeTo(0.08);
   const resize =
     w.ResizeObserver && !local
       ? new w.ResizeObserver(() => {
           if (!column?.isConnected) return;
-          const bounds = column.getBoundingClientRect();
-          const right = bounds.right - root.getBoundingClientRect().left;
-          if (bounds.width > 0) shadeTo(Math.round(right + 4) + "px");
+          const bounds = column.getBoundingClientRect(),
+            viewport = root.getBoundingClientRect();
+          if (bounds.width > 0 && viewport.width > 0)
+            shadeTo((viewport.right - bounds.right) / viewport.width);
         })
       : undefined;
   image.alt = "";
@@ -508,7 +629,7 @@ function background(
     const plate = doc.createElement("div");
     layer(plate);
 
-    container.style.backgroundColor = light
+    container.style.backgroundColor = day
       ? winter
         ? "#dbeafa"
         : "#cedde2"
@@ -527,10 +648,10 @@ function background(
       maskComposite: "intersect",
     });
     container.appendChild(plate);
-    image.src = light ? wallpapers[winter ? "snowDay" : "mistDay"] : wallpapers[kind];
+    image.src = day ? wallpapers[winter ? "snowDay" : "mistDay"] : wallpapers[kind];
     image.style.objectPosition = "right bottom";
     plate.appendChild(image);
-    if (moving) stop = animateScene(w, plate, kind, light);
+    if (moving || winter) stop = animateScene(w, plate, kind, day, moving, playhead);
     container.appendChild(shade);
   } else {
     image.src = custom;
@@ -569,7 +690,7 @@ function background(
         resize.observe(root);
         const scroll = column.closest("[data-testid=agent-chat-scroll]");
         if (scroll) resize.observe(scroll);
-      } else shadeTo();
+      } else shadeTo(0.08);
     },
     dispose() {
       resize?.disconnect();
@@ -608,7 +729,13 @@ function rgb(hex: string) {
 
 // A long response may have thousands of cells. Paint once per table and avoid
 // holding an animation on every cell. Keep any later host edits on teardown.
-function paintTable(table: NodeBox, light: boolean, flat: boolean) {
+function paintTable(
+  w: Browser,
+  table: NodeBox,
+  light: boolean,
+  flat: boolean,
+  hostColors: Set<string>
+) {
   const stripe = light ? "rgba(34,70,56,.055)" : "rgba(219,233,245,.06)";
   const edits = new Map<NodeBox, { color: string; undo: Action }>();
   const refresh = () => {
@@ -654,9 +781,29 @@ function paintTable(table: NodeBox, light: boolean, flat: boolean) {
     }
   };
   refresh();
+  // The host can apply theme tokens after mounting the new palette. Only
+  // reapply our paint to cells that the host has recolored during the switch.
+  const paletteChanges = new w.MutationObserver((records) => {
+    let changed = false;
+    for (const { target } of Array.from(records)) {
+      const paint = edits.get(target);
+      if (!paint || !hostColors.has(target.style.backgroundColor)) continue;
+      paint.undo();
+      edits.delete(target);
+      changed = true;
+    }
+    if (changed) refresh();
+  });
+  paletteChanges.observe(table, {
+    subtree: true,
+    attributes: true,
+    childList: false,
+    attributeFilter: ["style"],
+  });
   return {
     refresh,
     dispose() {
+      paletteChanges.disconnect();
       for (const edit of edits.values()) edit.undo();
       edits.clear();
     },
@@ -671,7 +818,8 @@ function mount(
   layout: Layout,
   custom: string,
   reduced: boolean,
-  onError: Action
+  onError: Action,
+  playhead: Record<Scene, number>
 ): Action {
   const doc = w.document!;
   const p = palettes[scheme],
@@ -679,6 +827,7 @@ function mount(
     flat = layout.borderless;
   const hasImage = layout.wallpaper !== "solid";
   const shellColors = new Set([p.background, p.raised, p.sidebar, "#f2f2f2"].map(rgb));
+  const tableColors = new Set([p.control, p.background, p.raised, p.surface3, p.surface4].map(rgb));
   const current = new Map<NodeBox, { key: string; cancel: Action }>();
   const tables = new Map<NodeBox, ReturnType<typeof paintTable>>();
   const dirty = new Set<NodeBox>();
@@ -704,7 +853,7 @@ function mount(
     if (!shell) {
       shell = root;
       root.setAttribute("data-t3-layout", flat ? "borderless" : "classic");
-      backdrop = background(w, root, scheme, layout, custom, reduced, onError);
+      backdrop = background(w, root, scheme, layout, custom, reduced, onError, playhead);
     }
     backdrop?.protect(root.querySelectorAll("[data-testid=assistant-message]")[0]);
     const next = new Map<NodeBox, Frame>();
@@ -780,7 +929,7 @@ function mount(
     for (const table of Array.from(
       root.querySelectorAll("[data-testid=assistant-message] table")
     )) {
-      if (!tables.has(table)) tables.set(table, paintTable(table, light, flat));
+      if (!tables.has(table)) tables.set(table, paintTable(w, table, light, flat, tableColors));
     }
     cover(
       "[data-testid=plugin-chat-footer-items] [style*='background-color: " + rgb(p.raised) + "']",
@@ -839,13 +988,17 @@ function mount(
 // A shared owner set avoids duplicate layers when the sidebar and composer are on different hosts.
 function sync(w: Browser, g: Group) {
   const scheme = Array.from(g.owners.values()).at(-1);
-  const layout = scheme && g.values[scheme];
+  const layout = scheme && layoutFor(g.values, scheme);
   const photo = layout?.wallpaper === "custom" ? g.custom : "";
   const mounted = g.mounted;
   if (
     mounted &&
     mounted.scheme === scheme &&
-    mounted.layout === layout &&
+    layout &&
+    mounted.layout.wallpaper === layout.wallpaper &&
+    mounted.layout.lighting === layout.lighting &&
+    mounted.layout.motion === layout.motion &&
+    mounted.layout.borderless === layout.borderless &&
     mounted.custom === photo &&
     mounted.reduced === g.reduced &&
     !g.suppressed &&
@@ -869,7 +1022,8 @@ function sync(w: Browser, g: Group) {
         g.broken = photo;
         notify(w, g);
       }
-    }
+    },
+    g.playhead
   );
   g.mounted = { scheme, layout, custom: photo, reduced: g.reduced, stop };
 }
@@ -878,7 +1032,7 @@ export function useBackdrop(scheme: Scheme | undefined, compact: boolean) {
     if (Platform.OS !== "web" || compact || !scheme) return;
     const w = globalThis as unknown as Browser;
     if (!w.document?.body?.animate || !w.matchMedia || !w.MutationObserver) return;
-    const g = groupFor(w),
+    const g = groupFor(w, scheme),
       owner = {};
     listen(w, g);
     g.owners.set(owner, scheme);
@@ -890,8 +1044,9 @@ export function useBackdrop(scheme: Scheme | undefined, compact: boolean) {
   }, [scheme, compact]);
 }
 
-function useGroup(w: Browser | undefined) {
-  const g = w ? groupFor(w) : undefined;
+function useGroup(w: Browser | undefined, scheme: Scheme | undefined) {
+  const g =
+    w?.document && scheme && typeof w.matchMedia === "function" ? groupFor(w, scheme) : undefined;
   const snapshot = () => g?.version;
   const subscribe = useCallback(
     (listener: Action) => {
@@ -910,10 +1065,11 @@ function useGroup(w: Browser | undefined) {
 }
 export function useBackdropActive(scheme: Scheme | undefined, compact: boolean) {
   const g = useGroup(
-    Platform.OS === "web" && scheme && !compact ? (globalThis as unknown as Browser) : undefined
+    Platform.OS === "web" && scheme && !compact ? (globalThis as unknown as Browser) : undefined,
+    scheme
   );
   if (!scheme || !g || g.suppressed) return false;
-  const layout = g.values[scheme];
+  const layout = layoutFor(g.values, scheme);
   return (
     layout.borderless ||
     (layout.wallpaper !== "solid" && !(layout.wallpaper === "custom" && g.broken))
@@ -921,7 +1077,7 @@ export function useBackdropActive(scheme: Scheme | undefined, compact: boolean) 
 }
 export function useWallpaperPrefs(scheme: Scheme | undefined) {
   const w = Platform.OS === "web" && scheme ? (globalThis as unknown as Browser) : undefined;
-  const g = useGroup(w);
+  const g = useGroup(w, scheme);
   if (!w?.document || !g || !scheme) return null;
   const doc = w.document,
     id = scheme;
@@ -955,14 +1111,14 @@ export function useWallpaperPrefs(scheme: Scheme | undefined) {
   };
   const change = (patch: Partial<Layout>, photo?: string) => {
     if (photo === undefined) restore(w, g);
-    const next = { ...g.values[id], ...patch };
+    const next = changeAppearance(g.values, id, patch);
     if (next.wallpaper === "custom" && !photo && !g.custom) throw new Error("No saved image");
-    if (patch.wallpaper !== undefined && g.pending?.scheme === id) g.pending = undefined;
-    update({ ...g.values, [id]: next }, photo);
+    if (patch.wallpaper !== undefined) g.pending = undefined;
+    update(next, photo);
   };
-  const kind = g.values[id].wallpaper;
+  const kind = g.values.wallpaper;
   return {
-    ...g.values[id],
+    ...layoutFor(g.values, id),
     custom: !!g.custom,
     broken: !!g.broken,
     reduced: g.reduced,
@@ -997,7 +1153,7 @@ export function useWallpaperPrefs(scheme: Scheme | undefined) {
         } catch {
           return error();
         }
-        const request = { scheme: id };
+        const request = {};
         g.pending = request;
         const failed = () => {
           if (request === g.pending) {

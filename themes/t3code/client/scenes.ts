@@ -39,16 +39,6 @@ function lake(brush: Brush, light: boolean) {
     radius: 92 + next() * 124,
     phase: i * 1.73,
   }));
-  const ripples = Array.from({ length: 165 }, () => {
-    const z = next();
-    return {
-      z,
-      x: 1020 + next() * 652,
-      y: 665 + z * z * 267,
-      length: 1 + next() * (5 + 13 * z),
-      phase: next() * cycle,
-    };
-  });
   return (t: number) => {
     // Distant cloud banks travel more slowly than wisps near the water.
     for (const m of mist) {
@@ -66,28 +56,12 @@ function lake(brush: Brush, light: boolean) {
       const x = 1060 + i * 47 + 55 * sin(t * 0.32 + i * 1.56);
       brush.glow(x, 636 + 8 * sin(t * 0.41 + i), 165, 12, 0.055 + 0.034 * cos(t * 0.6 + i), "mist");
     }
-    // Two wave trains at different angles give short, broken glints instead of a scrolling texture.
-    for (const r of ripples) {
-      const v = t * (1.28 + r.z * 0.48) + r.phase;
-      const slope = 0.53 * sin(r.x * 0.042 + r.y * 0.077 + v) + 0.47 * cos(r.y * 0.17 - v * 1.34);
-      const alpha = (0.09 + 0.42 * Math.pow(Math.abs(slope), 3)) * (r.x < 1250 ? 0.37 : 0.78);
-      const x = r.x + (2 + r.z * 6) * cos(v);
-      const y = r.y + (0.85 + r.z * 2.4) * sin(v * 0.9);
-      brush.oval(
-        x,
-        y,
-        r.length * (1 + 0.36 * sin(v * 1.23)),
-        0.29 + 0.47 * r.z,
-        alpha,
-        slope > 0 ? (light ? "#fffef0" : "#9cd8e7") : light ? "#507a89" : "#062b39"
-      );
-    }
     // Elliptical wave fronts expand from the oars, then fade back into the lake.
     for (let i = 0; i < 6; i++) {
-      const stage = (t / 5.6 + i / 6) % 1,
-        r = 3 + stage * 47;
+      const stage = (t / 4.25 + i / 6) % 1,
+        r = 3 + stage * 66;
       const x = i % 2 ? 1324 : 1390;
-      brush.arc(x, 661, r, 0.11, 3.07, 0.6 * sin(PI * stage) ** 2, light ? "#628797" : "#c5ecf3");
+      brush.arc(x, 661, r, 0.11, 3.07, 0.71 * sin(PI * stage) ** 2, light ? "#628797" : "#c5ecf3");
     }
     const warmth = 0.68 + 0.18 * sin(2 * t) + 0.1 * cos(t * 3.7);
     brush.glow(1363, 651, 20, 16, 0.62 * warmth, "gold");

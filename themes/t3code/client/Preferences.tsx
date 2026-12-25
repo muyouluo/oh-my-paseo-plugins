@@ -1,5 +1,5 @@
 import { schemeFor } from "./palettes";
-import type { Layout, Wallpaper } from "./appearance";
+import type { Layout, Lighting, Wallpaper } from "./appearance";
 import { useWallpaperPrefs } from "./web";
 import { useRef, useState } from "react";
 import { defineSettings } from "@getpaseo/plugin";
@@ -149,12 +149,16 @@ function LocalAppearance({ theme }: Pick<PluginSurfaceProps, "theme">) {
       </SettingsSection>
     );
   return (
-    <SettingsSection title={scheme === "dark" ? "深色外观 · 本机" : "浅色外观 · 本机"}>
+    <SettingsSection title="桌面外观 · 本机">
       <SettingsCard>
         <SettingsSwitch
           testID="t3-borderless"
           label="无边界"
-          hint="让侧栏、页签和对话共用背景，隐藏区域之间的分隔线。"
+          hint={
+            scheme === "dark"
+              ? "隐藏分隔线。此项只影响深色主题。"
+              : "隐藏分隔线。此项只影响浅色主题。"
+          }
           value={wall.borderless}
           onValueChange={(borderless) => apply({ borderless })}
         />
@@ -164,7 +168,7 @@ function LocalAppearance({ theme }: Pick<PluginSurfaceProps, "theme">) {
           hint={
             wall.suppressed
               ? "系统当前限制透明效果，暂时使用纯色。"
-              : "深色和浅色分别记忆。在「设置 → 外观」切换 Dark 和 Light。"
+              : "切换深浅主题时保留当前壁纸和动效。"
           }
           value={wall.wallpaper}
           options={[
@@ -175,6 +179,18 @@ function LocalAppearance({ theme }: Pick<PluginSurfaceProps, "theme">) {
           ]}
           onValueChange={(wallpaper) => apply({ wallpaper })}
         />
+        {(wall.wallpaper === "mist" || wall.wallpaper === "snow") && (
+          <SettingsSelect<Lighting>
+            testID="t3-lighting"
+            label="壁纸光线"
+            value={wall.lighting}
+            options={[
+              { value: "day", label: "晨光" },
+              { value: "night", label: "夜色" },
+            ]}
+            onValueChange={(lighting) => apply({ lighting })}
+          />
+        )}
         {wall.animated && (
           <SettingsSwitch
             testID="t3-motion"
@@ -185,9 +201,9 @@ function LocalAppearance({ theme }: Pick<PluginSurfaceProps, "theme">) {
                 : wall.reduced
                 ? "系统已开启减少动态效果，背景已暂停。"
                 : wall.wallpaper === "mist"
-                ? "薄雾、飞鸟和湖面涟漪。"
+                ? "湖水、倒影、薄雾和飞鸟。"
                 : wall.wallpaper === "snow"
-                ? "飘雪、炊烟和闪烁的灯光。"
+                ? "小狐狸、飘雪和树灯。"
                 : "播放本地动图。"
             }
             disabled={wall.reduced || wall.suppressed}
@@ -216,7 +232,7 @@ function LocalAppearance({ theme }: Pick<PluginSurfaceProps, "theme">) {
           <SettingsAction
             testID="t3-clear-image"
             label="移除已保存的图片"
-            hint="使用这张图片的外观将恢复纯色。"
+            hint="若正在使用这张图片，移除后将恢复纯色。"
             actionLabel="移除"
             onPress={async () => {
               try {

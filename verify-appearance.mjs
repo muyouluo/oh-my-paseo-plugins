@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { schemeFor, palettes } from "./themes/t3code/client/palettes.ts";
-import { animatedPhoto, forgetPhoto, readAppearance } from "./themes/t3code/client/appearance.ts";
+import {
+  animatedPhoto,
+  changeAppearance,
+  forgetPhoto,
+  layoutFor,
+  readAppearance,
+} from "./themes/t3code/client/appearance.ts";
 import { createScene, sceneWidth, sceneHeight } from "./themes/t3code/client/scenes.ts";
+import { foxPose } from "./themes/t3code/client/fox.ts";
+import { makeWater, waterWidth, waterHeight } from "./themes/t3code/client/water.ts";
 import { wallpapers } from "./themes/t3code/client/wallpapers.ts";
 
 assert.deepEqual(Object.keys(wallpapers).sort(), ["mist", "mistDay", "snow", "snowDay"]);
@@ -30,30 +38,60 @@ for (const [id, c] of Object.entries(palettes)) {
     for (const wallpaper of ["solid", "snow", "mist", "custom"]) {
       const pref = { wallpaper, motion: false, borderless };
       const prefs = readAppearance(JSON.stringify({ [id]: pref }), true);
-      assert.deepEqual(prefs[id], pref);
-      assert.deepEqual(prefs[id === "dark" ? "light" : "dark"], {
-        wallpaper: "solid",
-        borderless: false,
-        motion: true,
-      });
+      const lighting = id === "dark" ? "night" : "day";
+      assert.deepEqual(layoutFor(prefs, id), { ...pref, lighting });
+      const other = id === "dark" ? "light" : "dark";
+      assert.deepEqual(layoutFor(prefs, other), { ...pref, lighting, borderless: false });
+      const toggled = changeAppearance(prefs, other, { lighting: "day", motion: true });
+      assert.deepEqual(layoutFor(toggled, id), { ...pref, motion: true, lighting: "day" });
+      assert.deepEqual(readAppearance(JSON.stringify(toggled), true, other), toggled);
     }
   }
 }
-const shared = JSON.stringify({
+const old = JSON.stringify({
   dark: { wallpaper: "custom", borderless: true },
   light: { wallpaper: "mist", motion: false },
 });
-const saved = readAppearance(shared, true);
-assert.deepEqual(forgetPhoto(saved), readAppearance(shared, false));
-assert.equal(saved.dark.wallpaper, "custom");
-assert.equal(forgetPhoto(saved).dark.borderless, true);
-assert.equal(forgetPhoto(saved).light.wallpaper, "mist");
+const dark = readAppearance(old, true, "dark"),
+  light = readAppearance(old, true, "light");
+assert.equal(dark.wallpaper, "custom");
+assert.equal(light.wallpaper, "mist");
+assert.equal(light.lighting, "day");
+assert.equal(light.motion, false);
+assert.deepEqual(forgetPhoto(dark), readAppearance(old, false, "dark"));
+assert.equal(forgetPhoto(dark).borderless.dark, true);
+assert.equal(forgetPhoto(light).wallpaper, "mist");
 assert.deepEqual(readAppearance("broken", true), readAppearance(null, false));
 assert.deepEqual(
-  readAppearance('{"light":{"wallpaper":"bogus","borderless":"false"}}', false),
+  readAppearance('{"borderless":{"light":"yes"},"wallpaper":"broken","lighting":"invalid"}', false),
   readAppearance(null, false)
 );
 
+for (const day of [false, true]) {
+  const draw = makeWater(day);
+  const a = new Uint8ClampedArray(waterWidth * waterHeight * 4);
+  const b = new Uint8ClampedArray(a.length);
+  draw(0, a);
+  draw(0.68, b);
+  let changed = 0;
+  for (let i = 3; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) > 15) changed++;
+  assert(changed > waterWidth * waterHeight * 0.18, "the lake itself must move");
+  assert(a[3] === 0 && a[waterWidth * 4 - 1] === 0, "keep the boat and shoreline stationary");
+  draw(0, b);
+  assert.deepEqual(a, b);
+}
+const poses = Array.from({ length: 160 }, (_, i) => foxPose(i / 20));
+for (const [joint, range] of [
+  ["head", 0.29],
+  ["paw", 1],
+  ["tail", 0.3],
+  ["tip", 0.48],
+  ["ribbon", 7],
+  ["eye", 0.9],
+]) {
+  const values = poses.map((pose) => pose[joint]);
+  assert(Math.max(...values) - Math.min(...values) > range, joint + " needs a visible change");
+}
 function sample(kind, light) {
   let frame;
   const record =

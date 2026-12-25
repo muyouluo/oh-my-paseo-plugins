@@ -1,39 +1,61 @@
 import type { Scheme } from "./palettes";
 
 export type Wallpaper = "solid" | "mist" | "snow" | "custom";
-export type Layout = { borderless: boolean; wallpaper: Wallpaper; motion: boolean };
-export type Appearance = Record<Scheme, Layout>;
-const initial = (): Layout => ({ borderless: false, wallpaper: "solid", motion: true });
-export function readAppearance(value: string | null, custom: boolean): Appearance {
-  const result = { dark: initial(), light: initial() };
-  if (!value) return result;
-  try {
-    const stored = JSON.parse(value);
-    for (const id of ["dark", "light"] as const) {
-      const layout = stored?.[id];
-      if (!layout) continue;
-      const { wallpaper } = layout;
-      result[id] = {
-        borderless: layout.borderless === true,
-        motion: layout.motion !== false,
-        wallpaper:
-          wallpaper === "mist" || wallpaper === "snow" || (custom && wallpaper === "custom")
-            ? wallpaper
-            : "solid",
-      };
-    }
-  } catch {
-    /* A damaged preference must not prevent the client from starting. */
-  }
-  return result;
-}
+export type Lighting = "night" | "day";
+type Background = { wallpaper: Wallpaper; motion: boolean; lighting: Lighting };
+export type Layout = Background & { borderless: boolean };
+export type Appearance = Background & { borderless: Record<Scheme, boolean> };
 
-export function forgetPhoto(previous: Appearance): Appearance {
-  const next = { ...previous };
-  for (const id of ["dark", "light"] as const) {
-    if (previous[id].wallpaper === "custom") next[id] = { ...previous[id], wallpaper: "solid" };
+// Only the layout belongs to a theme. Keep one source of truth for the artwork,
+// including its day/night edition and playback state.
+export function layoutFor(a: Appearance, id: Scheme): Layout {
+  return { ...a, borderless: a.borderless[id] };
+}
+export function changeAppearance(
+  previous: Appearance,
+  id: Scheme,
+  patch: Partial<Layout>
+): Appearance {
+  const { borderless, ...background } = patch;
+  return {
+    ...previous,
+    ...background,
+    borderless:
+      borderless === undefined ? previous.borderless : { ...previous.borderless, [id]: borderless },
+  };
+}
+export function readAppearance(
+  value: string | null,
+  custom: boolean,
+  first: Scheme = "dark"
+): Appearance {
+  let saved;
+  try {
+    saved = JSON.parse(value ?? "null");
+  } catch {
+    /* Keep defaults when a preference is damaged. */
   }
-  return next;
+  // Older versions stored a complete copy per theme. Start with the active one.
+  const legacy = !!(saved?.dark || saved?.light);
+  const background = legacy ? saved[first] ?? saved[first === "dark" ? "light" : "dark"] : saved;
+  const wallpaper = background?.wallpaper;
+  const lighting = legacy ? (background === saved.light ? "day" : "night") : background?.lighting;
+  return {
+    borderless: {
+      dark: (legacy ? saved.dark?.borderless : saved?.borderless?.dark) === true,
+      light: (legacy ? saved.light?.borderless : saved?.borderless?.light) === true,
+    },
+    wallpaper:
+      wallpaper === "mist" || wallpaper === "snow" || (custom && wallpaper === "custom")
+        ? wallpaper
+        : "solid",
+    motion: background?.motion !== false,
+    lighting:
+      lighting === "day" || lighting === "night" ? lighting : first === "light" ? "day" : "night",
+  };
+}
+export function forgetPhoto(previous: Appearance): Appearance {
+  return previous.wallpaper === "custom" ? { ...previous, wallpaper: "solid" } : previous;
 }
 
 // Inspect header fields only. PNG metadata can contain arbitrary text or large profiles.
