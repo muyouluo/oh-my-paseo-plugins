@@ -1,4 +1,10 @@
-import type { AgentRef, WorkspaceRef, getPaseoClient } from "@getpaseo/plugin/client";
+import type {
+  AgentRef,
+  WorkspaceRef,
+  getPaseoClient,
+  PluginWorkspaceLayout,
+  usePaseo,
+} from "@getpaseo/plugin/client";
 import { checkWorkspace, finishArchive } from "../shared/workspaceGuard";
 import { checkSession, type SessionIdentity } from "../shared/sessionGuard";
 import { checkActiveIds, checkAll, listSessions } from "../shared/inventory";
@@ -44,6 +50,7 @@ function runSessionAction(
   target: Session,
   stillEligible: () => boolean,
   action: "archive" | RemoveSession,
+  closeTab?: () => void,
 ) {
   const { ref, workspaceId, path } = target;
   return exclusive(ref.hostId, workspaceId, async () => {
@@ -59,9 +66,42 @@ function runSessionAction(
       if (result.deletedId !== ref.id) throw new Error("未收到删除确认，请检查会话状态");
       return;
     }
+    if (closeTab) return closeTab();
     const result = await handle.archive();
     if (!result.archivedAt) throw new Error("未收到归档确认，请检查会话状态");
   });
+}
+
+// Paseo's close command archives a root agent and supplies its own undo.
+// Never also call agent.archive(), or use close for deletion, sheets or child agents.
+export function tabArchive(
+  source: ReturnType<typeof usePaseo>,
+  layout: PluginWorkspaceLayout,
+  target: Session & { child: boolean },
+) {
+  if (target.child || layout.workspaceId !== target.workspaceId) return;
+  const { ref } = target;
+  function candidate() {
+    const matches = layout
+      .get()
+      .tabs.filter((tab) => tab.panelId === "paseo/agent" && tab.params.agentId === ref.id);
+    if (matches.length !== 1 || !matches[0].paneId || matches[0].modified) return;
+    return matches[0].id;
+  }
+  const id = candidate();
+  if (!id) return;
+  return async (valid: () => boolean) => {
+    const host = await source.hosts.list().then(
+      ({ self }) => self.serverId,
+      () => null,
+    );
+    if (host !== ref.hostId || !valid()) return false;
+    await runSessionAction(source, target, valid, "archive", () => {
+      if (candidate() !== id) throw new Error("会话页签已改变，请重新选择");
+      layout.close(id);
+    });
+    return true;
+  };
 }
 
 export function archiveSession(api: Api, target: Session, stillEligible: () => boolean) {

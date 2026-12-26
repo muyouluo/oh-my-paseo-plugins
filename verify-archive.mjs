@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { mock } from "node:test";
+import { createDeletionProbe } from "./themes/t3code/server/deletionProbe.ts";
 import { archives } from "./themes/t3code/client/archiveWindow.ts";
 
 // Resolve the plugin's extensionless TS import in Node's native test runner.
@@ -20,7 +21,7 @@ const resolver = registerHooks({
     );
   },
 });
-const { archiveScope, archiveSession, archiveWorkspace, checkAvailable, deleteSession } =
+const { tabArchive, archiveScope, archiveSession, archiveWorkspace, checkAvailable, deleteSession } =
   await import("./themes/t3code/client/archive.ts");
 const { inspect, advance } = await import("./themes/t3code/server/cleanup.ts");
 const { checkActiveIds } = await import("./themes/t3code/shared/inventory.ts");
@@ -132,9 +133,11 @@ try {
   mock.timers.tick(4900);
   archives.enqueue(sibling);
   archives.restore(first);
+  assert.equal(archives.wasRestored(job), false);
   mock.timers.tick(4999);
   assert.equal(archives.snapshot().pending.length, 2);
   archives.restore(archives.snapshot().pending);
+  assert.equal(archives.wasRestored(job), true);
   mock.timers.tick(5001);
   assert.deepEqual(calls, []);
   checkAvailable("home", "w");
@@ -144,6 +147,7 @@ try {
   const batch = archives.snapshot().pending;
   mock.timers.tick(5000);
   archives.restore(batch);
+  assert.equal(archives.wasRestored(job), false);
   assert.equal(archives.snapshot().sending.length, 2);
   assert.throws(() => archives.enqueue(job), /待归档/);
   await new Promise(setImmediate);
@@ -565,4 +569,76 @@ for (const patch of [
   };
   await assert.rejects(inspect(target, api), /变化/);
   assert.deepEqual(calls, []);
+}
+
+// Only an unmodified, unambiguous main agent tab on this installation can
+// use Paseo's immediate close. It must never also issue an archive RPC.
+{
+  const { api, agent, calls } = fixture();
+  let serverId = "home";
+  api.hosts = { list: async () => ({ self: { serverId } }) };
+  const tab = { id: "tab", paneId: "pane", panelId: "paseo/agent", params: { agentId: "s" } };
+  let tabs = [tab];
+  const layout = { workspaceId: "w", get: () => ({ tabs }), close: (id) => calls.push(id) };
+  const submit = () => tabArchive(api, layout, session);
+  assert.equal(tabArchive(api, layout, { ...session, child: true }), undefined);
+  assert.equal(tabArchive(api, { ...layout, workspaceId: "other" }, session), undefined);
+  for (const items of [[], [tab, tab], [{ ...tab, modified: true }], [{ ...tab, paneId: null }],
+    [{ ...tab, params: { agentId: "b" } }], [{ ...tab, panelId: "paseo/file" }]]) {
+    tabs = items;
+    assert.equal(submit(), undefined);
+  }
+  tabs = [tab];
+  const stale = submit();
+  tabs = [{ ...tab, id: "new" }];
+  await assert.rejects(stale(ready), /页签已改变/);
+  tabs = [tab];
+  const job = {
+    key: "home/s", hostId: "home", workspaceId: "w", agentId: "s", label: "open",
+    run: async () => calls.push("archive"),
+    failed: (error) => calls.push(error.message),
+  };
+  serverId = "other";
+  archives.enqueue(job, submit());
+  await new Promise(setImmediate);
+  assert.deepEqual(archives.snapshot().pending, [job]);
+  archives.restore(archives.snapshot().pending);
+  serverId = "home";
+  archives.enqueue(job, submit());
+  archives.reset();
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, []);
+  const refresh = agent.refresh;
+  agent.refresh = async () => ({ agent: { ...idle, status: "running" } });
+  await assert.rejects(submit()(ready), /空闲/);
+  agent.refresh = refresh;
+  archives.enqueue(job, submit());
+  assert.throws(() => archives.enqueue(job, submit()), /待归档/);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, ["tab"]);
+  assert.equal(archives.busy("home", "w"), false);
+}
+
+{
+  let now = 0;
+  let requests = 0;
+  const probe = createDeletionProbe(async () => ++requests, () => now);
+  const target = { hostId: "a", workspaceId: "w", agentId: "s" };
+  probe.prepare(target);
+  probe.prepare(target);
+  assert.equal(await probe.take({ ...target, hostId: "b" }), 2);
+  assert.equal(await probe.take({ ...target, workspaceId: "other" }), 3);
+  assert.equal(await probe.take({ ...target, agentId: "other" }), 4);
+  assert.equal(await probe.take(target), 1);
+  assert.equal(await probe.take(target), 5);
+  probe.prepare(target);
+  now = 2000;
+  assert.equal(await probe.take(target), 7);
+  const failing = createDeletionProbe(async () => {
+    if (++requests === 8) throw Error("offline");
+    return requests;
+  });
+  failing.prepare(target);
+  await new Promise(setImmediate);
+  assert.equal(await failing.take(target), 9);
 }

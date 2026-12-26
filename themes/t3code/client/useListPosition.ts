@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { Platform } from "react-native";
 import type {
   FlatList,
   LayoutChangeEvent,
@@ -20,15 +21,28 @@ export function useListPosition(
   const content = useRef(0);
   const pending = useRef<number | null>(null);
   const interacting = useRef(false);
+  const previousScope = useRef(scope);
+  const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useLayoutEffect(() => () => clearTimeout(retry.current), []);
 
   useLayoutEffect(() => {
+    const switching = previousScope.current !== scope;
+    previousScope.current = scope;
     const offset = positions.update(
       { scope, keys, layout },
       viewport.current,
       paddingBottom,
       interacting.current,
     );
+    if (switching) clearTimeout(retry.current);
     if (offset == null) return;
+    if (switching && Platform.OS === "android" && offset > 0) {
+      // Fabric can report the new content size before the list accepts scroll
+      // commands. Apply the saved offset after layout unless a touch wins.
+      retry.current = setTimeout(() => {
+        ref.current?.scrollToOffset({ offset, animated: false });
+      }, 90);
+    }
     // A native scroll request can be clamped to the previous, shorter results.
     // Retry once when the content is large enough, never after a user scroll.
     pending.current = offset > 0 && offset + viewport.current > content.current ? offset : null;
@@ -36,6 +50,7 @@ export function useListPosition(
   }, [positions, scope, keys, layout, paddingBottom]);
 
   function begin() {
+    clearTimeout(retry.current);
     pending.current = null;
     interacting.current = true;
   }

@@ -8,6 +8,7 @@ import {
   useAgent,
   usePaseo,
   useRpc,
+  useWorkspaceLayout,
   useSettings,
   type WorkspaceRef,
   type ProjectRef,
@@ -19,13 +20,14 @@ import { activityTime, archiveBlockedReason } from "./status";
 import { aliasKey, flip } from "./navigation";
 import {
   archiveScope,
+  tabArchive,
   archiveSession,
   archiveWorkspace,
   checkAvailable,
   deleteSession,
 } from "./archive";
 import { archives } from "./archiveWindow";
-import { removeSession } from "../shared/deleteSession";
+import { prepareRemoval, removeSession } from "../shared/deleteSession";
 import { row, flex } from "./Changes";
 
 type Common = {
@@ -156,6 +158,8 @@ function useActions(target: Target) {
   const armed = useRef<number | null>(null);
   const session = "alias" in target ? target : undefined;
   const workspace = "rename" in target ? target : undefined;
+  const source = usePaseo();
+  const layout = useWorkspaceLayout(session?.workspaceId ?? "");
   useLayoutEffect(() => {
     return () => {
       version.current++;
@@ -176,15 +180,18 @@ function useActions(target: Target) {
     const { ref, workspaceId } = item;
     checkAvailable(ref.hostId, workspaceId, true);
     const label = item.host + " · " + shortName(item.name);
-    archives.enqueue({
-      key: ref.key,
-      hostId: ref.hostId,
-      workspaceId,
-      agentId: ref.id,
-      label,
-      run: (valid) => archiveSession(getPaseoClient(ref.hostId), item, valid),
-      failed: (e) => toast.error(label + " · " + userError(e)),
-    });
+    archives.enqueue(
+      {
+        key: ref.key,
+        hostId: ref.hostId,
+        workspaceId,
+        agentId: ref.id,
+        label,
+        run: (valid) => archiveSession(getPaseoClient(ref.hostId), item, valid),
+        failed: (e) => toast.error(label + " · " + userError(e)),
+      },
+      tabArchive(source, layout, item),
+    );
     lastArchiveAt = Date.now();
   }
 
@@ -360,6 +367,7 @@ export function Options({
 }) {
   const { version, archiveAgent, toast } = useActions(target);
   const pins = useSettings(bookmarks);
+  const prepare = useRpc(prepareRemoval);
   const remove = useRpc(removeSession);
   const api = usePaseo();
   const session = "alias" in target ? target : undefined;
@@ -666,6 +674,12 @@ export function Options({
                 () => {
                   reviewVersion(session.updatedAt);
                   go("delete");
+                  // A missing or older server can always perform the full check at confirmation.
+                  void prepare({
+                    hostId: session.ref.hostId,
+                    workspaceId: session.workspaceId,
+                    agentId: session.ref.id,
+                  }).catch(() => {});
                 },
                 !online || !local || !!session.blockedReason,
                 true,

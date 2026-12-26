@@ -1,3 +1,4 @@
+import { useArchivePreview } from "./archivePreview";
 import { ProjectIcons } from "./ProjectMark";
 import { ArchiveNotice, useArchives } from "./ArchiveNotice";
 import { Rename } from "./Naming";
@@ -14,6 +15,7 @@ import {
   workspaceRows,
   groupByHost,
   taskRows,
+  stickyHosts,
 } from "./entries";
 import { useListPosition } from "./useListPosition";
 import { WorkspaceScope } from "./scope";
@@ -54,7 +56,8 @@ export function Threads(view: PluginSidebarViewProps) {
   const pins = useSettings(bookmarks);
   const removal = useSettings(removedWorkspaces);
   const removed = new Set(removal.status === "ready" ? removal.values.keys : []);
-  const { pending: scheduled, sending } = useArchives();
+  const jobs = useArchives();
+  const { pending: scheduled, sending } = jobs;
   const archiving = new Set([...scheduled, ...sending].map((item) => item.key));
   const toast = useToast();
   async function changeRemoval(ref: WorkspaceRef, hide: boolean) {
@@ -190,6 +193,8 @@ export function Threads(view: PluginSidebarViewProps) {
       const key = a.workspace.key;
       const keys: string[] = ["all/" + key];
       const state = hasRequest(key, a.id) ? "permission" : activity(a, online(a.hostId));
+      if (state === "done" && (a.status === "idle" || a.status === "closed"))
+        keys.push("idle/" + key);
       if (state === "permission") keys.push("permission/" + key);
       if (
         matches.has(key) ||
@@ -205,6 +210,15 @@ export function Threads(view: PluginSidebarViewProps) {
     },
   });
   const byWorkspace = new Map(conversations.map((g) => [g.key, g.items]));
+  useArchivePreview(
+    view,
+    jobs,
+    history.current.previous,
+    (groups.get("idle") ?? []).filter((ref) => !archiving.has(ref.key)), removed,
+    (byWorkspace.get("idle/" + view.active.workspace?.key) ?? []).filter(
+      (ref) => !archiving.has(ref.key),
+    ),
+  );
   const running = new Set(byWorkspace.get("running")?.map((a) => a.key));
   const attention = new Set(byWorkspace.get("attention")?.map((a) => a.key));
   const pending = new Set<string>();
@@ -443,11 +457,7 @@ export function Threads(view: PluginSidebarViewProps) {
         <SidebarMotion view={view}>
           <FlatList
             {...position}
-            stickyHeaderIndices={
-              grouped
-                ? rows.flatMap((item, index) => (item.kind === "host" ? [index] : []))
-                : undefined
-            }
+            stickyHeaderIndices={grouped ? stickyHosts(rows, view.layout.platform) : undefined}
             getItemLayout={(_, index) => layout[index]}
             contentContainerStyle={{ paddingBottom }}
             data={rows}

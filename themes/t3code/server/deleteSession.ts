@@ -1,4 +1,5 @@
 import { execCommand, type PluginHandlerContext } from "@getpaseo/plugin/server";
+import { createDeletionProbe } from "./deletionProbe";
 import { z } from "zod";
 import { checkSession, type SessionIdentity } from "../shared/sessionGuard";
 
@@ -47,9 +48,9 @@ export async function authorizeDeletion(
     throw new Error("请只连接目标主机后再删除");
 }
 
-// Check the CLI on each actual hard delete. Preview and empty-workspace
-// archive use only the SDK, so they do not need a CLI subprocess.
-export async function deletionHost(hostId: string) {
+export const deletionProbe = createDeletionProbe(deletionHost);
+
+async function deletionHost(hostId: string) {
   const cli = process.env.PASEO_CLI || "paseo";
   const options = { timeout: 10000, maxBuffer: 1024 * 1024 };
   const daemon = await execCommand(cli, ["daemon", "status", "--json"], options)
@@ -92,7 +93,7 @@ export async function deleteSession(
     throw new Error("请在该会话所在主机的 T3 Code 侧栏中删除");
   return withCleanupLock(target.workspaceId, async () => {
     await authorizeDeletion(hostId, context);
-    const remove = await deletionHost(hostId);
+    const remove = await deletionProbe.take(target);
     await checkSession(handle, target, { updatedAt: target.updatedAt, archivedAt: null });
     checkTime();
     return remove(agentId);

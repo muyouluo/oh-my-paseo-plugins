@@ -96,6 +96,7 @@ type Action = () => void;
 
 type Frame = Record<string, string>;
 interface NodeBox {
+  getAttribute(k: string): string | null;
   setAttribute(k: string, v: string): void;
   removeAttribute(k: string): void;
   querySelectorAll(q: string): ArrayLike<NodeBox>;
@@ -1273,5 +1274,51 @@ export function useWallpaperPrefs(scheme: Scheme | undefined) {
       };
       picker.click();
     },
+  };
+}
+
+// Cross-host layouts cannot be closed by the sidebar installation. During the
+// local undo period leave the actual tabs to Paseo. Only collapse an inactive,
+// unambiguous tab in the visible strip, and put it back on cleanup.
+function stripTab(agentId: string) {
+  if (Platform.OS !== "web" || !/^[a-z0-9_-]+$/i.test(agentId)) return;
+  const doc = (globalThis as unknown as Browser).document;
+  const tabs = doc?.body.querySelectorAll(
+    `[data-testid="workspace-tabs-scroll"] [data-testid="workspace-tab-agent_${agentId}"]`,
+  );
+  if (tabs?.length === 1 && tabs[0].getBoundingClientRect().width) return tabs[0];
+}
+
+export function neighborTab(id: string, idle: readonly string[]) {
+  const current = stripTab(id);
+  if (!current?.matches('[aria-selected="true"]')) return;
+  const strip = current.closest('[data-testid="workspace-tabs-scroll"]');
+  const buttons = Array.from(strip?.querySelectorAll('[data-testid^="workspace-tab-agent_"]') ?? []);
+  const index = buttons.indexOf(current);
+  if (index < 0) return;
+  const choices = new Set(idle);
+  for (let n = 1; n < buttons.length; n++) {
+    for (const button of [buttons[index + n], buttons[index - n]]) {
+      const key = button?.getAttribute("data-testid")?.slice("workspace-tab-agent_".length);
+      if (
+        key &&
+        choices.has(key) &&
+        button.getBoundingClientRect().width &&
+        button.matches('[aria-selected="false"]')
+      )
+        return key;
+    }
+  }
+}
+
+export function collapsePendingTab(id: string) {
+  const button = stripTab(id);
+  if (!button?.matches('[aria-selected="false"]')) return;
+  const item = button.closest('[data-testid="workspace-tabs-scroll"] > div > div');
+  if (!item || item.querySelectorAll('[data-testid^="workspace-tab-"]').length !== 1) return;
+  const display = item.style.display;
+  item.style.display = "none";
+  return () => {
+    if (item.style.display === "none") item.style.display = display;
   };
 }

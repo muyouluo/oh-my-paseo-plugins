@@ -14,3 +14,15 @@ export const removeSession = defineRpc({
     .strict(),
   output: z.object({ deletedId: z.string().uuid() }),
 });
+
+export const prepareRemoval = defineRpc({
+  name: "session.prepare",
+  input: z
+    .object({
+      hostId: z.string().min(1),
+      workspaceId: z.string().min(1),
+      agentId: z.string().uuid(),
+    })
+    .strict(),
+  output: z.object({ started: z.boolean() }),
+});

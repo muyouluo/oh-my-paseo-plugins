@@ -6,7 +6,7 @@ import "./verify-review.mjs";
 import "./verify-switcher.mjs";
 import { choices, groupFor, groups, knownSymbol, suggestedSymbol, symbolNames } from "./themes/t3code/client/symbols.ts";
 import { colorSample, darkSurface, projectArtwork } from "./themes/t3code/client/artwork.ts";
-import { projectRows, entryKey, groupByHost, taskRows, workspaceRows } from "./themes/t3code/client/entries.ts";
+import { projectRows, entryKey, groupByHost, stickyHosts, taskRows, workspaceRows } from "./themes/t3code/client/entries.ts";
 import { applyModel, discovering, availableModels } from "./themes/t3code/client/models.ts";
 import {
   archiveDestination,
@@ -482,6 +482,12 @@ function verifyProjectListing() {
   const hosts = ["Home", "Office", "Lab"].map((id) => ({ id, label: id, online: id !== "Lab" }));
   const counts = new Map([["Office", 2]]);
   const grouped = groupByHost(rows, hosts, new Set(), counts, false);
+  for (const platform of ["android", "ios", "native"]) {
+    assert.equal(stickyHosts([], platform), undefined);
+    assert.equal(stickyHosts(grouped, platform), undefined);
+  }
+  assert.deepEqual(stickyHosts(grouped, "web"), [0, 5, 7]);
+  assert.equal(stickyHosts(rows, "web"), undefined);
   assert.deepEqual(
     grouped.filter((r) => r.kind === "host").map((h) => [h.label, h.projects, h.pending, h.online]),
     [

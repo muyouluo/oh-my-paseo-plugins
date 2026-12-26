@@ -47,6 +47,14 @@ export type HostEntry = Host & {
 export type TreeEntry = Group | Session | ProjectEntry;
 export type Entry = TreeEntry | HostEntry;
 
+// Android Fabric can crash in addViewAt when a filtered task list is
+// replaced with a tree with sticky headers. Keep native machine rows inline.
+export function stickyHosts(rows: readonly Entry[], platform: string) {
+  if (platform !== "web") return;
+  const indices = rows.flatMap((item, index) => (item.kind === "host" ? [index] : []));
+  return indices.length ? indices : undefined;
+}
+
 export function workspaceRows(
   workspace: Group,
   sessions: Session[],
