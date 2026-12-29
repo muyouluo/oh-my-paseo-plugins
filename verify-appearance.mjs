@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import { schemeFor, palettes } from "./themes/t3code/client/palettes.ts";
 import {
   animatedPhoto,
+  animationHeader,
+  maskStrength,
+  photoMask,
+  validPhotoSize,
+  maxPhotoBytes,
   changeAppearance,
   forgetPhoto,
   layoutFor,
@@ -42,7 +47,7 @@ for (const [id, c] of Object.entries(palettes)) {
   assert.equal(schemeFor({ ...tokens, accent: "#abcdef" }), undefined);
   for (const borderless of [true, false]) {
     for (const wallpaper of ["solid", "snow", "mist", "custom"]) {
-      const pref = { wallpaper, motion: false, borderless };
+      const pref = { wallpaper, motion: false, borderless, maskEnabled: true, maskPercent: null };
       const prefs = readAppearance(JSON.stringify({ [id]: pref }), true);
       const lighting = id === "dark" ? "night" : "day";
       assert.deepEqual(layoutFor(prefs, id), { ...pref, lighting });
@@ -72,6 +77,33 @@ assert.deepEqual(
   readAppearance('{"borderless":{"light":"yes"},"wallpaper":"broken","lighting":"invalid"}', false),
   readAppearance(null, false)
 );
+
+assert.equal(maskStrength(dark, "dark"), 84);
+assert.equal(maskStrength(dark, "light"), 88);
+assert.equal(photoMask(dark, "dark"), "rgba(15,24,32,0.84)");
+assert.equal(photoMask(dark, "light"), "rgba(249,250,248,0.88)");
+const adjusted = changeAppearance(dark, "dark", { maskPercent: 37 });
+const disabled = changeAppearance(adjusted, "light", { maskEnabled: false });
+const restored = readAppearance(JSON.stringify(disabled), true);
+assert.equal(photoMask(restored, "dark"), "rgba(15,24,32,0)");
+assert.equal(photoMask(restored, "light"), "rgba(249,250,248,0)");
+assert.equal(restored.maskPercent, 37);
+assert.equal(
+  photoMask(changeAppearance(restored, "light", { maskEnabled: true }), "light"),
+  "rgba(249,250,248,0.37)",
+);
+const defaults = changeAppearance(adjusted, "light", { maskPercent: null });
+assert.equal(maskStrength(defaults, "dark"), 84);
+assert.equal(maskStrength(defaults, "light"), 88);
+for (const maskPercent of [-1, 101, 12.2, null, "70", false]) {
+  assert.equal(readAppearance(JSON.stringify({ maskPercent }), true).maskPercent, null);
+}
+assert.equal(maxPhotoBytes, 32 * 1024 * 1024);
+assert(validPhotoSize(7680, 4320));
+assert(validPhotoSize(8000, 6000));
+assert(!validPhotoSize(8000, 6001));
+assert(!validPhotoSize(0, 900));
+assert(!validPhotoSize(NaN, 900));
 
 for (const day of [false, true]) {
   assert.equal(sceneWidth - waterX, waterWidth * 2);
@@ -204,4 +236,5 @@ const header = Buffer.alloc(24);
 header.write("VP8X", 12);
 header[20] = 2;
 assert(animatedPhoto("data:image/webp;base64," + header.toString("base64")));
+assert(animationHeader(true, header.length, (i) => header[i]));
 assert(!animatedPhoto("data:image/jpeg;base64,/9j/"));

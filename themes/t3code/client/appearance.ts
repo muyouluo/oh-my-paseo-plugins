@@ -2,7 +2,26 @@ import type { Scheme } from "./palettes";
 
 export type Wallpaper = "solid" | "mist" | "snow" | "custom";
 export type Lighting = "night" | "day";
-type Background = { wallpaper: Wallpaper; motion: boolean; lighting: Lighting };
+type Background = {
+  wallpaper: Wallpaper;
+  motion: boolean;
+  lighting: Lighting;
+  maskEnabled: boolean;
+  maskPercent: number | null;
+};
+
+export const maxPhotoBytes = 32 * 1024 * 1024;
+export const maxPhotoPixels = 48_000_000;
+export function validPhotoSize(width: number, height: number) {
+  return width > 0 && height > 0 && width * height <= maxPhotoPixels;
+}
+export function maskStrength(layout: Pick<Background, "maskPercent">, scheme: Scheme) {
+  return layout.maskPercent ?? (scheme === "light" ? 88 : 84);
+}
+export function photoMask(layout: Pick<Background, "maskEnabled" | "maskPercent">, scheme: Scheme) {
+  const percent = layout.maskEnabled ? maskStrength(layout, scheme) : 0;
+  return "rgba(" + (scheme === "light" ? "249,250,248" : "15,24,32") + "," + percent / 100 + ")";
+}
 export type Layout = Background & { borderless: boolean };
 export type Appearance = Background & { borderless: Record<Scheme, boolean> };
 
@@ -49,6 +68,13 @@ export function readAppearance(
       wallpaper === "mist" || wallpaper === "snow" || (custom && wallpaper === "custom")
         ? wallpaper
         : "solid",
+    maskEnabled: background?.maskEnabled !== false,
+    maskPercent:
+      Number.isInteger(background?.maskPercent) &&
+      background.maskPercent >= 0 &&
+      background.maskPercent <= 100
+        ? background.maskPercent
+        : null,
     motion: background?.motion !== false,
     lighting:
       lighting === "day" || lighting === "night" ? lighting : first === "light" ? "day" : "night",
@@ -69,8 +95,12 @@ export function animatedPhoto(url: string) {
     const pair = alphabet.indexOf(url[group]) * 64 + alphabet.indexOf(url[group + 1]);
     return (pair >> (4 - (index % 3) * 2)) & 255;
   };
+  return animationHeader(url.startsWith("data:image/webp"), size, byte);
+}
+
+export function animationHeader(webp: boolean, size: number, byte: (offset: number) => number) {
   const tag = (i: number) => String.fromCharCode(byte(i), byte(i + 1), byte(i + 2), byte(i + 3));
-  if (url.startsWith("data:image/webp")) return size > 20 && tag(12) === "VP8X" && !!(byte(20) & 2);
+  if (webp) return size > 20 && tag(12) === "VP8X" && !!(byte(20) & 2);
   for (let p = 8; p + 12 <= size; ) {
     const type = tag(p + 4);
     if (type === "acTL") return true;

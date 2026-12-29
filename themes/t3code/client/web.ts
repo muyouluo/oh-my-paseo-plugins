@@ -1,9 +1,13 @@
 import { Platform } from "react-native";
 
-import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
+import { useCallback, useState, useLayoutEffect, useSyncExternalStore } from "react";
 import { palettes, type Scheme } from "./palettes";
 import {
   animatedPhoto,
+  animationHeader,
+  maxPhotoBytes,
+  photoMask,
+  validPhotoSize,
   readAppearance,
   layoutFor,
   changeAppearance,
@@ -115,11 +119,14 @@ type ImageNode = LayerNode & {
   src: string;
   alt: string;
   decode(): Promise<void>;
+  onload: Action;
+  onerror: Action;
   naturalWidth: number;
   naturalHeight: number;
 };
 type Fade = { addColorStop(offset: number, color: string): void };
 type CanvasNode = LayerNode & {
+  toDataURL(type: string, quality: number): string;
   width: number;
   height: number;
   getContext(kind: "2d"): {
@@ -174,13 +181,22 @@ type Change = {
   addedNodes: ArrayLike<{ nodeType: number; namespaceURI: string }>;
   removedNodes: ArrayLike<{ nodeType: number; namespaceURI: string }>;
 };
-const groupKey = Symbol.for("t3code.appearance.v4");
+const groupKey = Symbol.for("t3code.appearance.v5");
 type Group = {
   listeners: Set<Action>;
   values: Appearance;
   custom: string;
+  photoKey: string;
+  animated: boolean;
   owners: Map<object, Scheme>;
-  mounted?: { scheme: Scheme; layout: Layout; stop: Action; custom: string; reduced: boolean };
+  mounted?: {
+    scheme: Scheme;
+    layout: Layout;
+    stop: Action;
+    updateMask: (next: Layout) => void;
+    custom: string;
+    reduced: boolean;
+  };
   first: Scheme;
   playhead: Record<Scene, number>;
   pending?: object;
@@ -190,7 +206,12 @@ type Group = {
   suppressed: boolean;
   version: number;
 };
-type Picked = { type: string; size: number };
+type Picked = {
+  type: string;
+  size: number;
+  slice(start: number, end: number, type: string): Picked;
+  arrayBuffer(): Promise<ArrayBuffer>;
+};
 type StorageChange = { key: string | null };
 interface Browser {
   Path2D: new (path: string) => unknown;
@@ -234,12 +255,9 @@ interface Browser {
     };
     querySelector(selector: string): NodeBox | null;
   };
-  FileReader: new () => {
-    result?: unknown;
-    onload: Action;
-    onerror: Action;
-    readAsDataURL(file: Picked): void;
-  };
+  indexedDB: { open(name: string, version: number): OpenRequest };
+  URL: { createObjectURL(blob: Picked): string; revokeObjectURL(url: string): void };
+  crypto: { getRandomValues(input: Uint32Array): Uint32Array };
 
   Image: new () => ImageNode;
   getComputedStyle(n: NodeBox): { backgroundColor: string };
@@ -256,6 +274,103 @@ const legacyKey = "t3code.appearance.v2";
 const layoutKey = "t3code.appearance.v3";
 const imageType = /^data:image\/(?:jpeg|webp|png|apng);base64,/;
 
+const photoTypes = ["image/jpeg", "image/png", "image/apng", "image/webp"];
+// Keep only a short revision in settings. Store the original bytes separately
+// so large photos and animations don't compete with Paseo's preferences.
+type StoredPhoto = { blob: Picked; animated: boolean };
+type PhotoStore = {
+  get(key: string): { result?: StoredPhoto };
+  put(value: StoredPhoto, key: string): void;
+  delete(key: string): void;
+};
+type PhotoDatabase = {
+  createObjectStore(name: string): void;
+  close(): void;
+  transaction(
+    name: string,
+    mode: "readonly" | "readwrite"
+  ): {
+    objectStore(name: string): PhotoStore;
+    oncomplete: Action;
+    onabort: Action;
+  };
+};
+type OpenRequest = {
+  result: PhotoDatabase;
+  onupgradeneeded: Action;
+  onsuccess: Action;
+  onerror: Action;
+  onblocked: Action;
+};
+const photoPrefix = "idb:";
+function photoRecord(w: Browser, key: string, write?: StoredPhoto | null) {
+  return new Promise<StoredPhoto | undefined>((resolve, reject) => {
+    const open = w.indexedDB.open("t3code.wallpaper", 1);
+    let blocked = false;
+    open.onblocked = () => {
+      blocked = true;
+      reject(new Error("Storage unavailable"));
+    };
+    open.onupgradeneeded = () => open.result.createObjectStore("photos");
+    open.onerror = () => reject(new Error("Cannot open wallpaper storage"));
+    open.onsuccess = () => {
+      const db = open.result;
+      try {
+        if (blocked) return;
+        const tx = db.transaction("photos", write === undefined ? "readonly" : "readwrite");
+        const store = tx.objectStore("photos");
+        const read = write === undefined ? store.get(key) : undefined;
+        if (write === null) store.delete(key);
+        else if (write) store.put(write, key);
+        tx.oncomplete = () => resolve(read?.result);
+        tx.onabort = () => reject(new Error("Wallpaper storage failed"));
+      } catch (error) {
+        reject(error);
+      } finally {
+        db.close();
+      }
+    };
+  });
+}
+
+function releasePhoto(w: Browser, g: Group) {
+  if (g.custom.startsWith("blob:")) w.URL.revokeObjectURL(g.custom);
+  g.custom = "";
+  g.animated = false;
+  g.photoKey = "";
+  g.broken = undefined;
+}
+
+function setPhoto(w: Browser, g: Group, key: string, photo?: { url: string; animated: boolean }) {
+  releasePhoto(w, g);
+  g.photoKey = key;
+  if (!key) return;
+  if (imageType.test(key)) {
+    g.custom = key;
+    g.animated = animatedPhoto(key);
+    return;
+  }
+  if (photo) {
+    g.custom = photo.url;
+    g.animated = photo.animated;
+    return;
+  }
+  // A second window may replace or remove the picture while a read is pending.
+  void photoRecord(w, key)
+    .then((saved) => {
+      if (g.photoKey !== key || g.custom) return;
+      if (!saved || !photoTypes.includes(saved.blob.type) || saved.blob.size > maxPhotoBytes)
+        throw new Error("Missing photo");
+      setPhoto(w, g, key, { url: w.URL.createObjectURL(saved.blob), animated: saved.animated });
+      notify(w, g);
+    })
+    .catch(() => {
+      if (g.photoKey !== key || g.custom) return;
+      g.broken = key;
+      notify(w, g);
+    });
+}
+
 const accessQuery = "(forced-colors: active), (prefers-reduced-transparency: reduce)";
 const motionQuery = "(prefers-reduced-motion: reduce)";
 function notify(w: Browser, g: Group) {
@@ -267,17 +382,16 @@ function notify(w: Browser, g: Group) {
 // Read both keys as one snapshot. A second window may have committed in between events.
 function restore(w: Browser, g: Group) {
   const raw = w.localStorage.getItem(photoKey);
-  const custom = raw && imageType.test(raw) ? raw : "";
+  const custom = raw && (imageType.test(raw) || raw.startsWith(photoPrefix)) ? raw : "";
   const stored = w.localStorage.getItem(layoutKey);
   const values = readAppearance(stored ?? w.localStorage.getItem(legacyKey), !!custom, g.first);
-  const different = custom !== g.custom;
+  const different = custom !== g.photoKey;
   if (!different && JSON.stringify(values) === JSON.stringify(g.values)) return;
   if (values.wallpaper !== g.values.wallpaper) g.pending = undefined;
   if (different) {
-    g.broken = undefined;
     g.pending = undefined;
+    setPhoto(w, g, custom);
   }
-  g.custom = custom;
   g.values = values;
   notify(w, g);
 }
@@ -291,6 +405,8 @@ function groupFor(w: Browser, first: Scheme): Group {
     first,
     values: readAppearance(null, false, first),
     custom: "",
+    photoKey: "",
+    animated: false,
     version: 0,
     reduced: false,
     suppressed: false,
@@ -348,6 +464,7 @@ function release(w: Browser, g: Group) {
   if (!g.listeners.size && !g.owners.size) {
     g.pending = undefined;
     g.stopListening?.();
+    releasePhoto(w, g);
   }
 }
 
@@ -602,6 +719,7 @@ function background(
   scheme: Scheme,
   layout: Layout,
   custom: string,
+  animated: boolean,
   reduce: boolean,
   onError: Action,
   playhead: Record<Scene, number>
@@ -628,7 +746,7 @@ function background(
   // and the scene use opposite lighting. Only the slope follows free space.
   function shadeTo(space: number) {
     if (local) {
-      shade.style.backgroundColor = tone(light ? 0.88 : 0.84);
+      shade.style.backgroundColor = photoMask(layout, scheme);
       return;
     }
     const free = Math.min(1, Math.max(0, (space - 0.06) / 0.12));
@@ -746,8 +864,8 @@ function background(
       .decode()
       .then(() => {
         if (!container.isConnected) return;
-        if (image.naturalWidth * image.naturalHeight > 16000000) return onError();
-        if (!moving && animatedPhoto(custom)) {
+        if (!validPhotoSize(image.naturalWidth, image.naturalHeight)) return onError();
+        if (!moving && animated) {
           const still = doc.createElement("canvas");
           layer(still);
           still.style.objectPosition = "center";
@@ -766,6 +884,9 @@ function background(
   }
   return {
     container,
+    updateMask(next: Layout) {
+      if (local) shade.style.backgroundColor = photoMask(next, scheme);
+    },
     protect(message: NodeBox | undefined) {
       if (!resize || column === message) return;
       resize.disconnect();
@@ -902,10 +1023,11 @@ function mount(
   scheme: Scheme,
   layout: Layout,
   custom: string,
+  animated: boolean,
   reduced: boolean,
   onError: Action,
   playhead: Record<Scene, number>
-): Action {
+) {
   const doc = w.document!;
   const p = palettes[scheme],
     light = scheme === "light",
@@ -938,7 +1060,7 @@ function mount(
     if (!shell) {
       shell = root;
       root.setAttribute("data-t3-layout", flat ? "borderless" : "classic");
-      backdrop = background(w, root, scheme, layout, custom, reduced, onError, playhead);
+      backdrop = background(w, root, scheme, layout, custom, animated, reduced, onError, playhead);
     }
     backdrop?.protect(root.querySelectorAll("[data-testid=assistant-message]")[0]);
     const next = new Map<NodeBox, Frame>();
@@ -1063,10 +1185,16 @@ function mount(
     subtree: true,
   });
   draw();
-  return () => {
-    observer.disconnect();
-    if (raf !== undefined) w.cancelAnimationFrame(raf);
-    clear();
+  return {
+    updateMask(next: Layout) {
+      layout = next;
+      backdrop?.updateMask(next);
+    },
+    stop() {
+      observer.disconnect();
+      if (raf !== undefined) w.cancelAnimationFrame(raf);
+      clear();
+    },
   };
 }
 
@@ -1088,19 +1216,29 @@ function sync(w: Browser, g: Group) {
     mounted.reduced === g.reduced &&
     !g.suppressed &&
     (!photo || g.broken !== photo)
-  )
+  ) {
+    if (
+      photo &&
+      (layout.maskEnabled !== mounted.layout.maskEnabled ||
+        layout.maskPercent !== mounted.layout.maskPercent)
+    ) {
+      mounted.updateMask(layout);
+      mounted.layout = layout;
+    }
     return;
+  }
   mounted?.stop();
   g.mounted = undefined;
   if (!scheme || !layout || g.suppressed || (!layout.borderless && layout.wallpaper === "solid"))
     return;
-  const broken = !!photo && g.broken === photo;
+  const broken = layout.wallpaper === "custom" && (!photo || g.broken === photo);
   if (broken && !layout.borderless) return;
-  const stop = mount(
+  const layer = mount(
     w,
     scheme,
     broken ? { ...layout, wallpaper: "solid" } : layout,
     photo,
+    g.animated,
     g.reduced,
     () => {
       if (photo && photo === g.custom && g.broken !== photo) {
@@ -1110,7 +1248,7 @@ function sync(w: Browser, g: Group) {
     },
     g.playhead
   );
-  g.mounted = { scheme, layout, custom: photo, reduced: g.reduced, stop };
+  g.mounted = { scheme, layout, custom: photo, reduced: g.reduced, ...layer };
 }
 export function useBackdrop(scheme: Scheme | undefined, compact: boolean) {
   useLayoutEffect(() => {
@@ -1157,7 +1295,7 @@ export function useBackdropActive(scheme: Scheme | undefined, compact: boolean) 
   const layout = layoutFor(g.values, scheme);
   return (
     layout.borderless ||
-    (layout.wallpaper !== "solid" && !(layout.wallpaper === "custom" && g.broken))
+    (layout.wallpaper !== "solid" && !(layout.wallpaper === "custom" && (!g.custom || g.broken)))
   );
 }
 export function useWallpaperPrefs(scheme: Scheme | undefined) {
@@ -1166,24 +1304,27 @@ export function useWallpaperPrefs(scheme: Scheme | undefined) {
   if (!w?.document || !g || !scheme) return null;
   const doc = w.document,
     id = scheme;
-  const update = (values: Appearance, photo?: string) => {
-    const config = JSON.stringify(values);
+  const update = (
+    values: Appearance,
+    photo?: { key: string; url: string; animated: boolean } | null
+  ) => {
+    const previous = g.photoKey;
     if (photo !== undefined) {
-      if (photo) w.localStorage.setItem(photoKey, photo);
+      if (photo) w.localStorage.setItem(photoKey, photo.key);
       else w.localStorage.removeItem(photoKey);
     }
     try {
-      w.localStorage.setItem(layoutKey, config);
+      w.localStorage.setItem(layoutKey, JSON.stringify(values));
     } catch (e) {
       if (photo !== undefined) {
-        if (g.custom) w.localStorage.setItem(photoKey, g.custom);
+        if (previous) w.localStorage.setItem(photoKey, previous);
         else w.localStorage.removeItem(photoKey);
       }
       throw e;
     }
     if (photo !== undefined) {
-      g.custom = photo;
-      g.broken = undefined;
+      setPhoto(w, g, photo?.key ?? "", photo ?? undefined);
+      if (previous.startsWith(photoPrefix)) void photoRecord(w, previous, null).catch(() => {});
     }
     g.values = values;
     notify(w, g);
@@ -1194,83 +1335,102 @@ export function useWallpaperPrefs(scheme: Scheme | undefined) {
     if (locks) await locks.request(layoutKey, run);
     else run();
   };
-  const change = (patch: Partial<Layout>, photo?: string) => {
-    if (photo === undefined) restore(w, g);
-    const next = changeAppearance(g.values, id, patch);
-    if (next.wallpaper === "custom" && !photo && !g.custom) throw new Error("No saved image");
-    if (patch.wallpaper !== undefined) g.pending = undefined;
-    update(next, photo);
-  };
   const kind = g.values.wallpaper;
   return {
     ...layoutFor(g.values, id),
-    custom: !!g.custom,
+    custom: !!g.photoKey,
+    importing: !!g.pending,
+    preview: kind === "custom" && !g.broken ? g.custom : "",
     broken: !!g.broken,
     reduced: g.reduced,
     suppressed: g.suppressed,
-    animated:
-      kind === "snow" ||
-      kind === "mist" ||
-      (kind === "custom" && !g.broken && animatedPhoto(g.custom)),
-    change: (patch: Partial<Layout>) => commit(() => change(patch)),
+    animated: kind === "snow" || kind === "mist" || (kind === "custom" && !g.broken && g.animated),
+    change: (patch: Partial<Layout>) =>
+      commit(() => {
+        restore(w, g);
+        const next = changeAppearance(g.values, id, patch);
+        if (next.wallpaper === "custom" && !g.photoKey) throw new Error("No saved image");
+        if (patch.wallpaper !== undefined) g.pending = undefined;
+        update(next);
+      }),
     reset() {
       g.pending = undefined;
       return commit(() => {
         restore(w, g);
-        update(forgetPhoto(g.values), "");
+        update(forgetPhoto(g.values), null);
       });
     },
-    choose(error: Action) {
+    choose(error: (reason: string) => void) {
       const picker = doc.createElement("input");
       picker.type = "file";
-      picker.accept = "image/jpeg,image/webp,image/png,image/apng";
-      picker.onchange = () => {
+      picker.accept = photoTypes.join(",");
+      picker.onchange = async () => {
         const file = picker.files?.[0];
         if (!file) return;
         g.pending = undefined;
-        if (
-          !["image/jpeg", "image/png", "image/apng", "image/webp"].includes(file.type) ||
-          file.size > 2 * 1024 * 1024
-        )
-          return error();
+        if (!photoTypes.includes(file.type)) return error("请选择 JPG、PNG、APNG 或 WebP 图片");
+        if (file.size > maxPhotoBytes) return error("图片超过 32 MB，请选择较小的文件");
         try {
           restore(w, g);
         } catch {
-          return error();
+          return error("无法读取本机壁纸设置");
         }
         const request = {};
         g.pending = request;
-        const failed = () => {
-          if (request === g.pending) {
-            g.pending = undefined;
-            error();
-          }
-        };
-        const reader = new w.FileReader();
-        reader.onerror = failed;
-        reader.onload = () => {
-          if (request !== g.pending) return;
-          const url = reader.result;
-          if (typeof url !== "string" || !imageType.test(url)) return failed();
+        notify(w, g);
+        let message = "图片无法读取，请检查文件格式";
+        let staged = "";
+        let url = "";
+        try {
+          // Slice off the local file name. Keep the original encoded bytes, including animation.
+          const blob = file.slice(0, file.size, file.type);
+          url = w.URL.createObjectURL(blob);
           const test = new w.Image();
-          test.src = url;
-          void test
-            .decode()
-            .then(() => {
-              if (request !== g.pending) return;
-              if (test.naturalWidth * test.naturalHeight > 16000000) return failed();
-              return commit(() => {
-                restore(w, g);
-                if (request !== g.pending) return;
-                change({ wallpaper: "custom" }, url);
-              }).catch(() => {
-                g.pending = undefined;
-                error();
-              });
-            })
-            .catch(failed);
-        };
-        reader.readAsDataURL(file);
+          // Check the intrinsic dimensions before requesting a full pixel buffer.
+          await new Promise<void>((resolve, reject) => {
+            test.onload = () => resolve();
+            test.onerror = () => reject(new Error("Unreadable image"));
+            test.src = url;
+          });
+          if (request !== g.pending) return;
+          if (!validPhotoSize(test.naturalWidth, test.naturalHeight)) {
+            message = "图片超过 4800 万像素，请降低分辨率";
+            throw new Error("Too many pixels");
+          }
+          await test.decode();
+          if (request !== g.pending) return;
+          const webp = blob.type === "image/webp";
+          let animated = false;
+          if (blob.type !== "image/jpeg") {
+            const header = new Uint8Array(
+              await (webp ? blob.slice(0, 21, blob.type) : blob).arrayBuffer()
+            );
+            animated = animationHeader(webp, header.length, (offset) => header[offset]);
+          }
+          if (request !== g.pending) return;
+          message = "无法保存图片，请检查本机存储空间和权限";
+          const key = photoPrefix + w.crypto.getRandomValues(new Uint32Array(4)).join("-");
+          const value = { blob, animated };
+          await photoRecord(w, key, value);
+          staged = key;
+          await commit(() => {
+            restore(w, g);
+            if (request !== g.pending) return;
+            // Hand off the decoded URL so the background can reuse the same image.
+            update(changeAppearance(g.values, id, { wallpaper: "custom" }), { key, url, animated });
+            staged = "";
+            url = "";
+          });
+        } catch {
+          if (g.pending === request) error(message);
+        } finally {
+          if (url) w.URL.revokeObjectURL(url);
+          if (staged) void photoRecord(w, staged, null).catch(() => {});
+          if (g.pending === request) {
+            g.pending = undefined;
+            notify(w, g);
+          }
+        }
       };
       picker.click();
     },
@@ -1284,7 +1444,7 @@ function stripTab(agentId: string) {
   if (Platform.OS !== "web" || !/^[a-z0-9_-]+$/i.test(agentId)) return;
   const doc = (globalThis as unknown as Browser).document;
   const tabs = doc?.body.querySelectorAll(
-    `[data-testid="workspace-tabs-scroll"] [data-testid="workspace-tab-agent_${agentId}"]`,
+    `[data-testid="workspace-tabs-scroll"] [data-testid="workspace-tab-agent_${agentId}"]`
   );
   if (tabs?.length === 1 && tabs[0].getBoundingClientRect().width) return tabs[0];
 }
@@ -1293,7 +1453,9 @@ export function neighborTab(id: string, idle: readonly string[]) {
   const current = stripTab(id);
   if (!current?.matches('[aria-selected="true"]')) return;
   const strip = current.closest('[data-testid="workspace-tabs-scroll"]');
-  const buttons = Array.from(strip?.querySelectorAll('[data-testid^="workspace-tab-agent_"]') ?? []);
+  const buttons = Array.from(
+    strip?.querySelectorAll('[data-testid^="workspace-tab-agent_"]') ?? []
+  );
   const index = buttons.indexOf(current);
   if (index < 0) return;
   const choices = new Set(idle);
@@ -1321,4 +1483,76 @@ export function collapsePendingTab(id: string) {
   return () => {
     if (item.style.display === "none") item.style.display = display;
   };
+}
+
+// A small still preview also respects reduced motion for animated files.
+export function usePhotoSample(source: string) {
+  const [sample, setSample] = useState<{ source: string; url: string }>();
+  useLayoutEffect(() => {
+    if (Platform.OS !== "web" || !source) return;
+    const w = globalThis as unknown as Browser;
+    const image = new w.Image();
+    let active = true;
+    image.src = source;
+    void image
+      .decode()
+      .then(() => {
+        if (!active) return;
+        const canvas = w.document!.createElement("canvas");
+        const scale = Math.min(1, 1200 / Math.max(image.naturalWidth, image.naturalHeight));
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.drawImage(
+          image,
+          0,
+          0,
+          image.naturalWidth,
+          image.naturalHeight,
+          0,
+          0,
+          canvas.width,
+          canvas.height
+        );
+        setSample({ source, url: canvas.toDataURL("image/webp", 0.88) });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [source]);
+  return sample?.source === source ? sample.url : null;
+}
+
+export function maskKeys(value: number, set: (next: number) => void) {
+  if (Platform.OS !== "web") return {};
+  return {
+    tabIndex: 0 as const,
+    onKeyDown(e: KeyEvent) {
+      const direction = ["ArrowUp", "ArrowRight"].includes(e.key)
+        ? 1
+        : ["ArrowDown", "ArrowLeft"].includes(e.key)
+        ? -1
+        : 0;
+      if (!direction && e.key !== "Home" && e.key !== "End") return;
+      e.preventDefault();
+      e.stopPropagation();
+      set(
+        e.key === "Home" ? 0 : e.key === "End" ? 100 : Math.max(0, Math.min(100, value + direction))
+      );
+    },
+  };
+}
+
+// Update only the existing tint during a drag. Persist once on release.
+export function useMaskPreview(source: string, percent: number | null) {
+  useLayoutEffect(() => {
+    if (Platform.OS !== "web" || percent === null || !source) return;
+    const w = globalThis as unknown as Browser;
+    const current = w[groupKey]?.mounted;
+    if (!current || current.custom !== source) return;
+    current.updateMask({ ...current.layout, maskEnabled: percent > 0, maskPercent: percent });
+    return () => current.updateMask(current.layout);
+  }, [source, percent]);
 }

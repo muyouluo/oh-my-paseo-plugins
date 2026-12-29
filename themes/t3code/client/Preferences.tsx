@@ -1,3 +1,4 @@
+import { PhotoMask } from "./PhotoMask";
 import { schemeFor } from "./palettes";
 import type { Layout, Lighting, Wallpaper } from "./appearance";
 import { useWallpaperPrefs } from "./web";
@@ -217,17 +218,27 @@ function LocalAppearance({ theme }: Pick<PluginSurfaceProps, "theme">) {
           hint={
             wall.broken
               ? "已保存的图片无法读取，请更换或移除。"
-              : "深浅色共用一张自选图片。支持 JPG、PNG 和动态 WebP，最大 2 MB、1600 万像素。"
+              : "支持 JPG、PNG、APNG 和 WebP，最大 32 MB、4800 万像素。仅保存在本机。"
           }
-          actionLabel={wall.custom ? "更换图片" : "选择图片"}
+          actionLabel={wall.importing ? "正在导入…" : wall.custom ? "更换图片" : "选择图片"}
+          disabled={wall.importing}
           onPress={() => {
             try {
-              wall.choose(() => toast.error("图片不可用或无法保存，请换一张较小的图片"));
+              wall.choose((reason) => toast.error(reason));
             } catch {
               toast.error("无法选择图片");
             }
           }}
         />
+        {scheme && wall.wallpaper === "custom" && !wall.broken && (
+          <PhotoMask
+            theme={theme}
+            scheme={scheme}
+            layout={wall}
+            source={wall.suppressed ? "" : wall.preview}
+            apply={apply}
+          />
+        )}
         {wall.custom && (
           <SettingsAction
             testID="t3-clear-image"
